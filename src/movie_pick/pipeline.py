@@ -107,14 +107,17 @@ def _collect(entries, tmdb, omdb, services, country, any_service, count, min_imd
     wants_scores = min_imdb is not None or min_rt is not None
     excluded = {normalize(t) for t in exclude}
     results, unverified, off_service, low_score, on_list = [], 0, 0, 0, 0
-    notes, seen = [], set()
+    notes, seen, kept = [], set(), {}
     for pick, movie in entries:
         if movie is None:
             movie = tmdb.find_movie(pick.title, pick.year)
         if movie is None:
             unverified += 1
             continue
-        if movie.id in seen:  # same film listed twice
+        if movie.id in seen:  # same film listed twice (e.g. two models, different spelling)
+            if movie.id in kept:
+                first = kept[movie.id].pick
+                first.sources = first.sources + [s for s in pick.sources if s not in first.sources]
             continue
         seen.add(movie.id)
         if normalize(movie.title) in excluded:
@@ -137,6 +140,7 @@ def _collect(entries, tmdb, omdb, services, country, any_service, count, min_imd
             low_score += 1
             continue
         results.append(Result(pick, movie, providers, scores, info))
+        kept[movie.id] = results[-1]
         if len(results) == count:
             break
 
@@ -156,8 +160,11 @@ def _collect(entries, tmdb, omdb, services, country, any_service, count, min_imd
 def run(kind, text, ratings, services, country, any_service=False, count=5,
         min_imdb=None, min_rt=None,
         claude_client=None, tmdb_client=None, omdb_client=None, exclude=(),
-        media="movie", other_ratings=None):
-    """Claude proposes titles. Return (results, notes). kind is 'suggest' or 'similar'.
+        media="movie", other_ratings=None, ai=None):
+    """The AI proposes titles. Return (results, notes). kind is 'suggest' or 'similar'.
+
+    ai is 'claude', 'gemini' or 'both' (None: MOVIE_PICK_PROVIDER). With 'both',
+    claude_client may be a dict {"claude": ..., "gemini": ...}.
 
     media is 'movie' or 'tv'; `ratings` are of that media, `other_ratings` of the other one
     (shown to Claude as a taste hint only).
@@ -168,10 +175,12 @@ def run(kind, text, ratings, services, country, any_service=False, count=5,
     tmdb = tmdb_client or TmdbClient(media=media)
     tmdb.check()  # fail on bad TMDB credentials before the paid Claude call
     ask = recommender.suggest if kind == "suggest" else recommender.similar
+    ai_notes = []
     candidates = ask(text, ratings, count=count * OVER_GENERATE, client=claude_client,
-                     media=media, other_ratings=other_ratings)
-    return _collect([(p, None) for p in candidates], tmdb, omdb, services, country,
-                    any_service, count, min_imdb, min_rt, exclude)
+                     media=media, other_ratings=other_ratings, ai=ai, notes=ai_notes)
+    results, notes = _collect([(p, None) for p in candidates], tmdb, omdb, services, country,
+                              any_service, count, min_imdb, min_rt, exclude)
+    return results, ai_notes + notes
 
 
 def run_tmdb_similar(title, ratings, services, country, any_service=False, count=5,

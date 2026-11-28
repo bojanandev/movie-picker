@@ -70,6 +70,9 @@ def build_parser() -> argparse.ArgumentParser:
                          help="include titles not on your subscriptions")
         cmd.add_argument("--min-imdb", type=float, help="minimum IMDb rating, e.g. 7.0")
         cmd.add_argument("--min-rt", type=int, help="minimum Rotten Tomatoes %%, e.g. 75")
+        cmd.add_argument("--ai", choices=recommender.PROVIDERS,
+                         help="which AI to ask: claude, gemini or both (merged); "
+                              "default MOVIE_PICK_PROVIDER. With 'similar' it implies --claude")
 
     m.add_argument("--claude", action="store_true",
                    help="ask Claude for similar movies instead of using TMDB's recommendations")
@@ -97,7 +100,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _print_results(results: list[pipeline.Result], notes: list[str],
-                   my_services: list[str] | None = None) -> None:
+                   my_services: list[str] | None = None, show_sources: bool = False) -> None:
     if not results:
         print("No matching suggestions.")
     for i, r in enumerate(results, 1):
@@ -123,6 +126,8 @@ def _print_results(results: list[pipeline.Result], notes: list[str],
             line += f"   Cast: {', '.join(info.cast[:4])}\n"
         if r.pick.reason:
             line += f"   {r.pick.reason}\n"
+        if r.pick.sources and (show_sources or len(r.pick.sources) > 1):
+            line += f"   Suggested by: {' and '.join(r.pick.sources)}\n"
         line += f"   Streaming: {where}"
         line += f"\n   TMDB: {r.movie.url}"
         if my_services is not None:
@@ -268,13 +273,14 @@ def main(argv: list[str] | None = None) -> int:
                       args.any_service, args.count)
             options = {"min_imdb": args.min_imdb, "min_rt": args.min_rt, "media": media,
                        "exclude": [w["title"] for w in store.get_watchlist(media)]}
-            if args.cmd == "similar" and not args.claude:
+            if args.cmd == "similar" and not args.claude and not args.ai:
                 results, notes = pipeline.run_tmdb_similar(args.title, *common, **options)
             else:
                 text = args.request if args.cmd == "suggest" else args.title
-                results, notes = pipeline.run(args.cmd, text, *common, **options,
+                results, notes = pipeline.run(args.cmd, text, *common, **options, ai=args.ai,
                                               other_ratings=store.get_ratings(_other(media)))
-            _print_results(results, notes)
+            sources = {src for r in results for src in r.pick.sources}
+            _print_results(results, notes, show_sources=len(sources) > 1)
         elif args.cmd == "lookup":
             result, notes = pipeline.lookup(args.title, store.get_country(), media=media)
             _print_results([result], notes, store.get_services())
