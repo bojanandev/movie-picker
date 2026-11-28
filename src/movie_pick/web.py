@@ -39,11 +39,20 @@ def _number(data: dict, key: str, kind):
         raise ValueError(f"{key} must be a number") from None
 
 
+def _media(data: dict) -> str:
+    """'movie' (default) or 'tv'."""
+    media = data.get("media") or "movie"
+    if media not in ("movie", "tv"):
+        raise ValueError("media must be 'movie' or 'tv'")
+    return media
+
+
 def _result_json(r: pipeline.Result, services: list[str]) -> dict:
     return {
         "title": r.movie.title,
         "id": r.movie.id,
-        "tmdb_url": f"https://www.themoviedb.org/movie/{int(r.movie.id)}",
+        "media": r.movie.media,
+        "tmdb_url": r.movie.url,
         "year": r.movie.year or r.pick.year,
         "reason": r.pick.reason,
         "providers": r.providers,
@@ -86,6 +95,7 @@ def create_app() -> Flask:
     def state():
         return jsonify(
             ratings=store.get_ratings(),
+            tv_ratings=store.get_ratings("tv"),
             services=store.get_services(),
             country=store.get_country(),
             watchlist=store.get_watchlist(),
@@ -105,13 +115,14 @@ def create_app() -> Flask:
         rating = _number(data, "rating", int)
         if rating is None:
             raise ValueError("rating is required")
-        store.set_rating(_text(data, "title"), rating)
+        store.set_rating(_text(data, "title"), rating, _media(data))
         return jsonify(ok=True)
 
     @app.delete("/api/rate")
     @api
     def unrate():
-        return jsonify(removed=store.remove_rating(_text(_body(), "title")))
+        data = _body()
+        return jsonify(removed=store.remove_rating(_text(data, "title"), _media(data)))
 
     @app.post("/api/services")
     @api
@@ -142,17 +153,20 @@ def create_app() -> Flask:
         if not 1 <= count <= MAX_COUNT:
             raise ValueError(f"count must be a whole number from 1 to {MAX_COUNT}")
         text = _text(data, "text")
+        media = _media(data)
+        other = "movie" if media == "tv" else "tv"
         services = store.get_services()
-        common = (store.get_ratings(), services, store.get_country(),
+        common = (store.get_ratings(media), services, store.get_country(),
                   bool(data.get("any_service")), count)
         options = {"min_imdb": _number(data, "min_imdb", float),
-                   "min_rt": _number(data, "min_rt", int),
-                   "exclude": [w["title"] for w in store.get_watchlist()]}
+                   "min_rt": _number(data, "min_rt", int), "media": media,
+                   "exclude": [w["title"] for w in store.get_watchlist(media)]}
         if kind == "similar":
             results, notes = pipeline.run_tmdb_similar(text, *common, **options)
         else:
             results, notes = pipeline.run(
-                "similar" if kind == "similar_claude" else "suggest", text, *common, **options)
+                "similar" if kind == "similar_claude" else "suggest", text, *common, **options,
+                other_ratings=store.get_ratings(other))
         return jsonify(results=[_result_json(r, services) for r in results], notes=notes)
 
     @app.post("/api/watchlist")
@@ -160,13 +174,14 @@ def create_app() -> Flask:
     def watch_add():
         data = _body()
         store.add_to_watchlist(_text(data, "title"), _number(data, "year", int) or None,
-                               _number(data, "tmdb_id", int))
+                               _number(data, "tmdb_id", int), _media(data))
         return jsonify(ok=True)
 
     @app.delete("/api/watchlist")
     @api
     def watch_remove():
-        return jsonify(removed=store.remove_from_watchlist(_text(_body(), "title")))
+        data = _body()
+        return jsonify(removed=store.remove_from_watchlist(_text(data, "title"), _media(data)))
 
     @app.post("/api/watchlist/watched")
     @api
@@ -175,7 +190,7 @@ def create_app() -> Flask:
         rating = _number(data, "rating", int)
         if rating is None:
             raise ValueError("rating is required")
-        store.mark_watched(_text(data, "title"), rating)
+        store.mark_watched(_text(data, "title"), rating, _media(data))
         return jsonify(ok=True)
 
     @app.post("/api/watchlist/check")
@@ -185,14 +200,17 @@ def create_app() -> Flask:
         services = store.get_services()
         pairs, notes = pipeline.watchlist_status(store.get_watchlist(), store.get_country())
         return jsonify(
-            results=[{"watch_title": t, **_result_json(r, services)} for t, r in pairs],
+            results=[{"watch_title": item["title"], "watch_media": store.item_media(item),
+                      **_result_json(r, services)} for item, r in pairs],
             notes=notes,
         )
 
     @app.post("/api/lookup")
     @api
     def lookup():
-        result, notes = pipeline.lookup(_text(_body(), "title"), store.get_country())
+        data = _body()
+        result, notes = pipeline.lookup(_text(data, "title"), store.get_country(),
+                                        media=_media(data))
         return jsonify(result=_result_json(result, store.get_services()), notes=notes)
 
     return app

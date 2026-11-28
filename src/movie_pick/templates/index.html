@@ -59,6 +59,9 @@
   .chips { display: flex; flex-wrap: wrap; gap: 6px; }
   .chip { background: var(--chip); border-radius: 999px; padding: 2px 10px; font-size: .85rem; }
   .chip.score { color: var(--good); font-weight: 600; }
+  .tag { display: inline-block; font-size: .7rem; font-weight: 700; letter-spacing: .04em;
+         padding: 0 6px; border-radius: 4px; background: var(--chip); color: var(--muted);
+         vertical-align: 2px; margin-left: 4px; }
   .notes { color: var(--muted); font-size: .9rem; margin: 10px 0 0; padding-left: 18px; }
   ul.list { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 4px; }
   ul.list li { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
@@ -83,15 +86,22 @@
 <main>
   <div>
     <section aria-labelledby="find-h">
-      <h2 id="find-h">Find a movie</h2>
+      <h2 id="find-h">Find something to watch</h2>
       <form id="suggest-form">
         <div class="row">
+          <div style="flex:0 1 140px">
+            <label for="media">Looking for</label>
+            <select id="media">
+              <option value="movie">Movies</option>
+              <option value="tv">TV shows</option>
+            </select>
+          </div>
           <div>
             <label for="kind">Mode</label>
             <select id="kind">
-              <option value="similar">Similar to a movie (TMDB)</option>
+              <option value="similar">Similar to a title (TMDB)</option>
               <option value="suggest">By mood or request (AI)</option>
-              <option value="similar_claude">Similar to a movie (AI)</option>
+              <option value="similar_claude">Similar to a title (AI)</option>
             </select>
           </div>
           <div class="grow">
@@ -121,6 +131,8 @@
     <section aria-labelledby="lookup-h" style="margin-top:16px">
       <h2 id="lookup-h">Look up a title</h2>
       <form id="lookup-form" class="row">
+        <div style="flex:0 1 120px"><label for="lookup-media" class="muted">Type</label>
+          <select id="lookup-media"><option value="movie">Movie</option><option value="tv">TV show</option></select></div>
         <div class="grow"><label for="lookup-title" class="muted">Where does it stream, and how is it rated?</label>
           <input type="text" id="lookup-title" required maxlength="300" placeholder="Heat" autocomplete="off"></div>
         <button type="submit" id="lookup-go" style="flex:0 0 auto">Look up</button>
@@ -160,7 +172,9 @@
     <section aria-labelledby="ratings-h">
       <h2 id="ratings-h">My ratings</h2>
       <form id="rating-form" class="row">
-        <div class="grow"><label for="rate-title" class="muted">Movie</label>
+        <div style="flex:0 0 100%"><label for="rate-media" class="muted">Type</label>
+          <select id="rate-media"><option value="movie">Movie</option><option value="tv">TV show</option></select></div>
+        <div class="grow"><label for="rate-title" class="muted">Title</label>
           <input type="text" id="rate-title" placeholder="Inception" autocomplete="off"></div>
         <div style="flex:0 0 70px"><label for="rate-value" class="muted">Rating</label>
           <select id="rate-value"><option>5</option><option>4</option><option>3</option>
@@ -174,8 +188,11 @@
 
 <script>
 const $ = (id) => document.getElementById(id);
-let watchItems = [];      // [{title, year}] from /api/state
-let availability = {};    // lowercase watchlist title -> result from "Check availability"
+let watchItems = [];      // [{title, year, media?}] from /api/state
+let availability = {};    // watchKey(media, title) -> result from "Check availability"
+const mediaOf = (item) => (item.media === "tv" ? "tv" : "movie");
+const watchKey = (media, title) => `${media}:${title.toLowerCase()}`;
+const tvTag = () => el("span", { className: "tag", textContent: "TV" });
 
 async function api(method, path, body) {
   const res = await fetch(path, {
@@ -201,11 +218,13 @@ function showError(message) {
   $("error").hidden = !message;
 }
 
-function listItem(label, onRemove, removeLabel) {
+function listItem(label, onRemove, removeLabel, isTv = false) {
   const btn = el("button", { type: "button", className: "x", textContent: "×" });
   btn.setAttribute("aria-label", removeLabel);
   btn.addEventListener("click", onRemove);
-  return el("li", {}, el("span", { textContent: label }), btn);
+  const text = el("span", { textContent: label });
+  if (isTv) text.append(tvTag());
+  return el("li", {}, text, btn);
 }
 
 async function act(fn) {
@@ -236,19 +255,32 @@ async function loadState() {
   renderWatchlist();
 
   const ratings = $("ratings"); ratings.replaceChildren();
-  const entries = Object.entries(s.ratings).sort((a, b) => b[1] - a[1]);
+  const entries = [
+    ...Object.entries(s.ratings).map(([t, v]) => [t, v, "movie"]),
+    ...Object.entries(s.tv_ratings || {}).map(([t, v]) => [t, v, "tv"]),
+  ].sort((a, b) => b[1] - a[1]);
   if (!entries.length) ratings.append(el("li", { className: "muted", textContent: "None yet." }));
-  for (const [title, value] of entries) {
+  for (const [title, value, media] of entries) {
     ratings.append(listItem(`${value}/5  ${title}`,
-                            () => act(() => api("DELETE", "/api/rate", { title })),
-                            `Remove rating for ${title}`));
+                            () => act(() => api("DELETE", "/api/rate", { title, media })),
+                            `Remove rating for ${title}`, media === "tv"));
   }
 }
 
-$("kind").addEventListener("change", () => {
+function updateFindForm() {
   const mood = $("kind").value === "suggest";
-  $("text-label").textContent = mood ? "What are you in the mood for?" : "Which movie?";
-  $("text").placeholder = mood ? "tense but not gory" : "Parasite";
+  const tv = $("media").value === "tv";
+  $("text-label").textContent = mood ? "What are you in the mood for?" : (tv ? "Which show?" : "Which movie?");
+  $("text").placeholder = mood ? "tense but not gory" : (tv ? "Severance" : "Parasite");
+  $("go").textContent = tv ? "Find shows" : "Find movies";
+}
+$("kind").addEventListener("change", updateFindForm);
+$("media").addEventListener("change", updateFindForm);
+$("lookup-media").addEventListener("change", () => {
+  $("lookup-title").placeholder = $("lookup-media").value === "tv" ? "The Bear" : "Heat";
+});
+$("rate-media").addEventListener("change", () => {
+  $("rate-title").placeholder = $("rate-media").value === "tv" ? "The Wire" : "Inception";
 });
 
 $("country-form").addEventListener("submit", (e) => {
@@ -263,7 +295,8 @@ $("service-form").addEventListener("submit", (e) => {
 $("rating-form").addEventListener("submit", (e) => {
   e.preventDefault();
   act(async () => { await api("POST", "/api/rate",
-                              { title: $("rate-title").value, rating: $("rate-value").value });
+                              { title: $("rate-title").value, rating: $("rate-value").value,
+                                media: $("rate-media").value });
                     $("rate-title").value = ""; });
 });
 
@@ -278,29 +311,32 @@ function chipsFor(r) {
   return chips;
 }
 
-const onWatchlist = (title) => watchItems.some((i) => i.title.toLowerCase() === title.toLowerCase());
+const onWatchlist = (title, media) => watchItems.some(
+  (i) => mediaOf(i) === media && i.title.toLowerCase() === title.toLowerCase());
 
 // Only ever link to TMDB, and open it in a new tab without giving it access to this page.
 function tmdbLink(url, text) {
-  if (typeof url !== "string" || !url.startsWith("https://www.themoviedb.org/movie/")) {
+  if (typeof url !== "string" || !/^https:\/\/www\.themoviedb\.org\/(movie|tv)\/\d+$/.test(url)) {
     return el("span", { textContent: text });
   }
   return el("a", { href: url, target: "_blank", rel: "noopener noreferrer", textContent: text });
 }
 
 function renderResult(r) {
-  const card = el("article", { className: "card result" },
-    el("h3", {}, tmdbLink(r.tmdb_url, r.title), " ",
-       el("span", { className: "year", textContent: `(${r.year})` })));
+  const media = r.media === "tv" ? "tv" : "movie";
+  const heading = el("h3", {}, tmdbLink(r.tmdb_url, r.title), " ",
+                     el("span", { className: "year", textContent: `(${r.year})` }));
+  if (media === "tv") heading.append(tvTag());
+  const card = el("article", { className: "card result" }, heading);
   if (r.reason) card.append(el("p", { textContent: r.reason }));
   card.append(chipsFor(r));
   const add = el("button", { type: "button", className: "small",
-    textContent: onWatchlist(r.title) ? "On watchlist" : "Add to watchlist",
-    disabled: onWatchlist(r.title) });
+    textContent: onWatchlist(r.title, media) ? "On watchlist" : "Add to watchlist",
+    disabled: onWatchlist(r.title, media) });
   add.addEventListener("click", async () => {
     add.disabled = true;
     try {
-      await api("POST", "/api/watchlist", { title: r.title, year: r.year, tmdb_id: r.id });
+      await api("POST", "/api/watchlist", { title: r.title, year: r.year, tmdb_id: r.id, media });
       add.textContent = "On watchlist";
       await loadState();
     } catch (e) { add.disabled = false; showError(e.message); }
@@ -316,7 +352,8 @@ function askRating(top, item) {
   const save = el("button", { type: "button", className: "small", textContent: "Save" });
   const cancel = el("button", { type: "button", className: "x", textContent: "Cancel" });
   save.addEventListener("click", () => act(() =>
-    api("POST", "/api/watchlist/watched", { title: item.title, rating: select.value })));
+    api("POST", "/api/watchlist/watched",
+        { title: item.title, rating: select.value, media: mediaOf(item) })));
   cancel.addEventListener("click", renderWatchlist);
   top.replaceChildren(el("span", { textContent: item.title }), el("span", {}, select, " ", save, cancel));
 }
@@ -325,17 +362,19 @@ function renderWatchlist() {
   const ul = $("watchlist"); ul.replaceChildren();
   if (!watchItems.length) ul.append(el("li", { className: "muted", textContent: "Nothing saved yet." }));
   for (const item of watchItems) {
-    const info = availability[item.title.toLowerCase()];
+    const media = mediaOf(item);
+    const info = availability[watchKey(media, item.title)];
     const url = info ? info.tmdb_url
-      : (Number.isInteger(item.tmdb_id) ? `https://www.themoviedb.org/movie/${item.tmdb_id}` : null);
-    const top = el("div", { className: "wl-top" },
-      tmdbLink(url, item.year ? `${item.title} (${item.year})` : item.title));
+      : (Number.isInteger(item.tmdb_id) ? `https://www.themoviedb.org/${media}/${item.tmdb_id}` : null);
+    const name = el("span", {}, tmdbLink(url, item.year ? `${item.title} (${item.year})` : item.title));
+    if (media === "tv") name.append(tvTag());
+    const top = el("div", { className: "wl-top" }, name);
     const watched = el("button", { type: "button", className: "small", textContent: "Watched" });
     watched.addEventListener("click", () => askRating(top, item));
     const remove = el("button", { type: "button", className: "x", textContent: "×" });
     remove.setAttribute("aria-label", `Remove ${item.title} from watchlist`);
     remove.addEventListener("click", () =>
-      act(() => api("DELETE", "/api/watchlist", { title: item.title })));
+      act(() => api("DELETE", "/api/watchlist", { title: item.title, media })));
     top.append(el("span", {}, watched, remove));
     const li = el("li", { className: "wl-item" }, top);
     if (info) li.append(chipsFor(info));
@@ -350,7 +389,7 @@ $("watch-check").addEventListener("click", async () => {
   try {
     const data = await api("POST", "/api/watchlist/check", {});
     availability = {};
-    for (const r of data.results) availability[r.watch_title.toLowerCase()] = r;
+    for (const r of data.results) availability[watchKey(r.watch_media, r.watch_title)] = r;
     renderWatchlist();
     for (const n of data.notes) $("watch-notes").append(el("li", { textContent: n }));
   } catch (e) { showError(e.message); }
@@ -363,7 +402,8 @@ $("lookup-form").addEventListener("submit", async (e) => {
   $("lookup-result").replaceChildren();
   $("lookup-go").disabled = true;
   try {
-    const data = await api("POST", "/api/lookup", { title: $("lookup-title").value });
+    const data = await api("POST", "/api/lookup",
+                           { title: $("lookup-title").value, media: $("lookup-media").value });
     $("lookup-result").append(renderResult(data.result));
     for (const n of data.notes) $("lookup-result").append(el("p", { className: "muted", textContent: "Note: " + n }));
   } catch (ex) {
@@ -386,7 +426,7 @@ $("suggest-form").addEventListener("submit", async (e) => {
                : "Checking TMDB and your services…");
   try {
     const data = await api("POST", "/api/suggest", {
-      kind: $("kind").value, text: $("text").value, count: $("count").value,
+      kind: $("kind").value, media: $("media").value, text: $("text").value, count: $("count").value,
       any_service: $("any-service").checked,
       min_imdb: $("min-imdb").value, min_rt: $("min-rt").value,
     });

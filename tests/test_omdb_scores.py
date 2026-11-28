@@ -79,7 +79,7 @@ class FakeOmdb:
 def picks(monkeypatch):
     monkeypatch.setattr(
         recommender, "suggest",
-        lambda text, ratings, count, client=None: [
+        lambda text, ratings, count, client=None, **_: [
             recommender.Pick("A", 2000, "a"), recommender.Pick("B", 2001, "b"),
             recommender.Pick("C", 2002, "c"),
         ],
@@ -129,7 +129,7 @@ def test_cli_shows_scores(monkeypatch, capsys):
     store.set_country("NL")
     store.add_service("Netflix")
     picks(monkeypatch)
-    monkeypatch.setattr(pipeline, "TmdbClient", lambda: FakeTmdb())
+    monkeypatch.setattr(pipeline, "TmdbClient", lambda **_: FakeTmdb())
     monkeypatch.setattr(pipeline, "OmdbClient", lambda: FakeOmdb(TABLE))
     assert cli.main(["suggest", "x", "--count", "1", "--min-imdb", "7"]) == 0
     assert "Scores: IMDb 9.0 | RT 98%" in capsys.readouterr().out

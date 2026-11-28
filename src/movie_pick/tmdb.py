@@ -1,4 +1,4 @@
-"""TMDB client: verify that a movie exists and see where it streams."""
+"""TMDB client: verify that a movie or TV show exists and see where it streams."""
 import os
 import re
 from dataclasses import dataclass
@@ -6,6 +6,20 @@ from dataclasses import dataclass
 import httpx
 
 BASE_URL = "https://api.themoviedb.org/3"
+SITE_URL = "https://www.themoviedb.org"
+MEDIA = ("movie", "tv")
+
+# TMDB names the same fields differently for movies and TV shows.
+_FIELDS = {
+    "movie": ("title", "original_title", "release_date"),
+    "tv": ("name", "original_name", "first_air_date"),
+}
+
+
+def check_media(media: str) -> str:
+    if media not in MEDIA:
+        raise ValueError(f"media must be 'movie' or 'tv' (got '{media}')")
+    return media
 
 
 class TmdbError(Exception):
@@ -14,9 +28,15 @@ class TmdbError(Exception):
 
 @dataclass
 class Movie:
+    """A TMDB title. Despite the name it can be a TV show (media='tv'); year = first air year."""
     id: int
     title: str
     year: int | None
+    media: str = "movie"
+
+    @property
+    def url(self) -> str:
+        return f"{SITE_URL}/{self.media}/{int(self.id)}"
 
 
 def normalize(text: str) -> str:
@@ -36,7 +56,10 @@ def _same_title(a: str, b: str) -> bool:
 
 
 class TmdbClient:
-    def __init__(self, http: httpx.Client | None = None):
+    """Talks to TMDB about one media type: movies (default) or TV shows (media='tv')."""
+
+    def __init__(self, http: httpx.Client | None = None, media: str = "movie"):
+        self.media = check_media(media)
         token = os.environ.get("TMDB_READ_TOKEN")
         key = os.environ.get("TMDB_API_KEY")
         if not token and not key:
@@ -65,34 +88,38 @@ class TmdbClient:
         """Cheap authenticated request, so bad credentials fail before paid calls."""
         self._get("/configuration")
 
+    def _movie(self, item: dict, fallback_title: str = "") -> Movie:
+        name, _, date = _FIELDS[self.media]
+        return Movie(item["id"], item.get(name) or fallback_title, _year(item.get(date)), self.media)
+
     def find_movie(self, title: str, year: int | None = None, exact: bool = True) -> Movie | None:
-        """Return the matching movie, or None if TMDB has no close match.
+        """Return the matching movie (or show), or None if TMDB has no close match.
 
         exact=True (verifying Claude's output) requires the same title (ignoring
         case, punctuation and a leading 'The') and, when a year is given, a release
         year within 1 of it, so a hallucinated title doesn't get "verified" by a
         different film. exact=False (a title the user typed) takes TMDB's top hit.
         """
-        for item in self._get("/search/movie", query=title).get("results", []):
-            if exact and not any(
-                _same_title(title, item.get(k, "")) for k in ("title", "original_title")
-            ):
+        name, original, _ = _FIELDS[self.media]
+        for item in self._get(f"/search/{self.media}", query=title).get("results", []):
+            if exact and not any(_same_title(title, item.get(k, "")) for k in (name, original)):
                 continue
-            found_year = _year(item.get("release_date"))
-            if year is not None and (found_year is None or abs(found_year - year) > 1):
+            movie = self._movie(item, title)
+            if year is not None and (movie.year is None or abs(movie.year - year) > 1):
                 continue
-            return Movie(item["id"], item.get("title", title), found_year)
+            return movie
         return None
 
     def recommendations(self, movie_id: int) -> list[Movie]:
-        """TMDB's own recommendations for a movie, best first."""
-        items = self._get(f"/movie/{movie_id}/recommendations").get("results", [])
-        return [Movie(i["id"], i["title"], _year(i.get("release_date"))) for i in items if i.get("title")]
+        """TMDB's own recommendations for a movie (or show), best first."""
+        name = _FIELDS[self.media][0]
+        items = self._get(f"/{self.media}/{movie_id}/recommendations").get("results", [])
+        return [self._movie(i) for i in items if i.get(name)]
 
     def details(self, movie_id: int, country: str) -> tuple[list[str], str | None]:
         """One call: (subscription streaming services in a country, IMDb id)."""
         data = self._get(
-            f"/movie/{movie_id}", append_to_response="external_ids,watch/providers"
+            f"/{self.media}/{movie_id}", append_to_response="external_ids,watch/providers"
         )
         imdb_id = (data.get("external_ids") or {}).get("imdb_id") or None
         region = (data.get("watch/providers") or {}).get("results", {}).get(country.upper(), {})

@@ -7,8 +7,8 @@
   - [ ] Optional: try `/ship` for the first pull request.
   - [x] Optional: add the server-side refusal fallback for Claude requests.
 
-- [ ] **Add TV shows** (not only movies): suggestions, lookup, similar, watchlist and ratings.
-  - Notes: TMDB has parallel TV endpoints (`/search/tv`, `/tv/{id}`, `/tv/{id}/recommendations`, watch providers and external ids via `append_to_response`). OMDb returns IMDb/RT data for series too. Needs a `kind` (movie or show) on watchlist items and ratings, a movie/show switch in the CLI and web page, and TMDB links under `/tv/{id}`. Decide whether shows are separate commands or a `--shows` flag.
+- [x] **Add TV shows** (not only movies): suggestions, lookup, similar, watchlist and ratings.
+  - Notes: TMDB has parallel TV endpoints (`/search/tv`, `/tv/{id}`, `/tv/{id}/recommendations`, watch providers and external ids via `append_to_response`). OMDb returns IMDb/RT data for series too. Needs a `kind` (movie or show) on watchlist items and ratings, a movie/show switch in the CLI and web page, and TMDB links under `/tv/{id}`. Decided: a `--tv` flag on the CLI commands and a Movies/TV switch on the web page.
 
 - [ ] **Work on the design** of the web UI (`templates/index.html`): layout, typography, colours and overall look and feel.
 

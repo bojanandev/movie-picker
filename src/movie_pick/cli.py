@@ -18,15 +18,29 @@ def _count(value: str) -> int:
     return n
 
 
+def _tv_flag(cmd, help_text="TV shows instead of movies"):
+    cmd.add_argument("--tv", action="store_true", help=help_text)
+
+
+def _media(args) -> str:
+    return "tv" if getattr(args, "tv", False) else "movie"
+
+
+def _other(media: str) -> str:
+    return "movie" if media == "tv" else "tv"
+
+
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="movie-pick", description="Movie recommender")
+    p = argparse.ArgumentParser(prog="movie-pick", description="Movie and TV show recommender")
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    r = sub.add_parser("rate", help="rate a movie 1-5")
+    r = sub.add_parser("rate", help="rate a movie (or a show with --tv) 1-5")
     r.add_argument("title")
     r.add_argument("rating", type=int)
+    _tv_flag(r, "rate a TV show")
 
-    sub.add_parser("ratings", help="list your ratings")
+    rs = sub.add_parser("ratings", help="list your ratings")
+    _tv_flag(rs, "list your TV show ratings")
 
     s = sub.add_parser("services", help="manage streaming subscriptions")
     s.add_argument("action", choices=["add", "remove", "list"])
@@ -38,9 +52,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     g = sub.add_parser("suggest", help="get recommendations for a mood or request")
     g.add_argument("request")
-    m = sub.add_parser("similar", help="find movies similar to one you name")
+    m = sub.add_parser("similar", help="find movies (or shows) similar to one you name")
     m.add_argument("title")
     for cmd in (g, m):
+        _tv_flag(cmd, "recommend TV shows instead of movies")
         cmd.add_argument("--count", type=_count, default=5)
         cmd.add_argument("--any-service", action="store_true",
                          help="include titles not on your subscriptions")
@@ -50,10 +65,12 @@ def build_parser() -> argparse.ArgumentParser:
     m.add_argument("--claude", action="store_true",
                    help="ask Claude for similar movies instead of using TMDB's recommendations")
 
-    lk = sub.add_parser("lookup", help="where a movie streams and its scores (no Claude)")
+    lk = sub.add_parser("lookup", help="where a movie (or show) streams and its scores (no Claude)")
     lk.add_argument("title")
+    _tv_flag(lk, "look up a TV show")
 
     wl = sub.add_parser("watchlist", help="manage your watchlist")
+    _tv_flag(wl, "with add/remove/watched: the title is a TV show; with list: only shows")
     wl.add_argument("action", choices=["add", "remove", "list", "watched"])
     wl.add_argument("title", nargs="?")
     wl.add_argument("rating", nargs="?", type=int, help="with 'watched': your 1-5 rating")
@@ -78,7 +95,7 @@ def _print_results(results: list[pipeline.Result], notes: list[str],
         if r.pick.reason:
             line += f"   {r.pick.reason}\n"
         line += f"   Streaming: {where}"
-        line += f"\n   TMDB: https://www.themoviedb.org/movie/{r.movie.id}"
+        line += f"\n   TMDB: {r.movie.url}"
         if my_services is not None:
             mine = [p for p in r.providers if pipeline.on_service([p], my_services)]
             line += f"\n   On your services: {', '.join(mine) if mine else 'no'}"
@@ -93,7 +110,7 @@ def _print_results(results: list[pipeline.Result], notes: list[str],
 
 def _watchlist(args) -> int:
     if args.action == "list":
-        items = store.get_watchlist()
+        items = store.get_watchlist("tv" if args.tv else None)
         if not items:
             print("Watchlist is empty. Try: movie-pick watchlist add \"Heat\"")
         elif args.check:
@@ -102,21 +119,24 @@ def _watchlist(args) -> int:
         else:
             for item in items:
                 year = f" ({item['year']})" if item.get("year") else ""
-                print(f"- {item['title']}{year}")
+                tag = " [TV]" if store.item_media(item) == "tv" else ""
+                print(f"- {item['title']}{year}{tag}")
         return 0
+    media = _media(args)
     if not args.title:
         print("Error: a title is required", file=sys.stderr)
         return 2
     if args.action == "add":
-        store.add_to_watchlist(args.title, args.year)
+        store.add_to_watchlist(args.title, args.year, media=media)
         print(f"Added to watchlist: {args.title}")
     elif args.action == "remove":
-        print("Removed." if store.remove_from_watchlist(args.title) else "Not on your watchlist.")
+        print("Removed." if store.remove_from_watchlist(args.title, media)
+              else "Not on your watchlist.")
     else:  # watched
         if args.rating is None:
             print("Error: usage: movie-pick watchlist watched \"Title\" RATING", file=sys.stderr)
             return 2
-        store.mark_watched(args.title, args.rating)
+        store.mark_watched(args.title, args.rating, media)
         print(f"Marked watched and rated {args.rating}/5: {args.title}")
     return 0
 
@@ -125,13 +145,15 @@ def main(argv: list[str] | None = None) -> int:
     config.load_env()
     args = build_parser().parse_args(argv)
     try:
+        media = _media(args)
         if args.cmd == "rate":
-            store.set_rating(args.title, args.rating)
+            store.set_rating(args.title, args.rating, media)
             print(f"Saved: {args.title} = {args.rating}/5")
         elif args.cmd == "ratings":
-            ratings = store.get_ratings()
+            ratings = store.get_ratings(media)
             if not ratings:
-                print("No ratings yet. Try: movie-pick rate \"Inception\" 5")
+                hint = "rate --tv \"The Wire\" 5" if media == "tv" else "rate \"Inception\" 5"
+                print(f"No ratings yet. Try: movie-pick {hint}")
             for title, val in sorted(ratings.items(), key=lambda kv: -kv[1]):
                 print(f"{val}/5  {title}")
         elif args.cmd == "services":
@@ -151,18 +173,19 @@ def main(argv: list[str] | None = None) -> int:
             store.set_country(args.value)
             print(f"Country set to {args.value.upper()}")
         elif args.cmd in ("suggest", "similar"):
-            common = (store.get_ratings(), store.get_services(), store.get_country(),
+            common = (store.get_ratings(media), store.get_services(), store.get_country(),
                       args.any_service, args.count)
-            options = {"min_imdb": args.min_imdb, "min_rt": args.min_rt,
-                       "exclude": [w["title"] for w in store.get_watchlist()]}
+            options = {"min_imdb": args.min_imdb, "min_rt": args.min_rt, "media": media,
+                       "exclude": [w["title"] for w in store.get_watchlist(media)]}
             if args.cmd == "similar" and not args.claude:
                 results, notes = pipeline.run_tmdb_similar(args.title, *common, **options)
             else:
                 text = args.request if args.cmd == "suggest" else args.title
-                results, notes = pipeline.run(args.cmd, text, *common, **options)
+                results, notes = pipeline.run(args.cmd, text, *common, **options,
+                                              other_ratings=store.get_ratings(_other(media)))
             _print_results(results, notes)
         elif args.cmd == "lookup":
-            result, notes = pipeline.lookup(args.title, store.get_country())
+            result, notes = pipeline.lookup(args.title, store.get_country(), media=media)
             _print_results([result], notes, store.get_services())
         elif args.cmd == "watchlist":
             return _watchlist(args)

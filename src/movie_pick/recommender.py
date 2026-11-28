@@ -184,15 +184,20 @@ def _ask(user_prompt: str, rated: set[str], client=None) -> list[Pick]:
     return parse_picks(call(user_prompt, client), rated)
 
 
-def suggest(request: str, ratings: dict[str, int], count: int = 5, client=None) -> list[Pick]:
+def suggest(request: str, ratings: dict[str, int], count: int = 5, client=None,
+            media: str = "movie", other_ratings: dict[str, int] | None = None) -> list[Pick]:
+    """Ask for `count` movies (or TV shows with media='tv'). `ratings` are of the same media."""
     prompt = prompts.SUGGEST_TEMPLATE.format(
-        count=count, request=request, ratings=prompts.format_ratings(ratings)
+        count=count, request=request, noun=prompts.NOUNS[media],
+        ratings=prompts.ratings_block(ratings, media, other_ratings),
     )
     return _ask(prompt, set(ratings), client)
 
 
-def similar(title: str, ratings: dict[str, int], count: int = 5, client=None) -> list[Pick]:
+def similar(title: str, ratings: dict[str, int], count: int = 5, client=None,
+            media: str = "movie", other_ratings: dict[str, int] | None = None) -> list[Pick]:
     prompt = prompts.SIMILAR_TEMPLATE.format(
-        count=count, title=title, ratings=prompts.format_ratings(ratings)
+        count=count, title=title, noun=prompts.NOUNS[media],
+        ratings=prompts.ratings_block(ratings, media, other_ratings),
     )
     return _ask(prompt, set(ratings) | {title}, client)

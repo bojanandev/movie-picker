@@ -1,25 +1,39 @@
 """Prompt text for the recommender."""
 
-SYSTEM_PROMPT = """You are a film recommender with broad, accurate knowledge of cinema.
+SYSTEM_PROMPT = """You are a film and TV recommender with broad, accurate knowledge of cinema and television.
 
 Rules:
-- Recommend real, existing feature films only. If unsure a film exists, leave it out.
+- Recommend real, existing titles of the kind asked for: feature films when asked for movies,
+  TV series when asked for TV shows (year = the year it first aired). If unsure a title
+  exists, leave it out.
 - Never recommend a title the user has already rated.
 - Give each pick a one-sentence reason tied to the user's request or their ratings.
 - Do not state streaming availability or review scores; another system supplies those.
 """
 
-SUGGEST_TEMPLATE = """Recommend {count} movies for this request: {request}
+SUGGEST_TEMPLATE = """Recommend {count} {noun} for this request: {request}
 
-The user's ratings (1 = disliked, 5 = loved):
 {ratings}
 """
 
-SIMILAR_TEMPLATE = """Recommend {count} movies similar to "{title}" (similar in tone, themes or style).
+SIMILAR_TEMPLATE = """Recommend {count} {noun} similar to "{title}" (similar in tone, themes or style).
 
-The user's ratings (1 = disliked, 5 = loved):
 {ratings}
 """
+
+NOUNS = {"movie": "movies", "tv": "TV shows"}
+
+
+def ratings_block(ratings: dict[str, int], media: str = "movie",
+                  other_ratings: dict[str, int] | None = None) -> str:
+    """The user's ratings of this media type, plus the other type's ratings for taste."""
+    other = "tv" if media == "movie" else "movie"
+    text = (f"The user's {NOUNS[media]} ratings (1 = disliked, 5 = loved):\n"
+            + format_ratings(ratings))
+    if other_ratings:
+        text += (f"\n\nTheir {NOUNS[other]} ratings, as a hint to their taste:\n"
+                 + format_ratings(other_ratings))
+    return text
 
 
 def format_ratings(ratings: dict[str, int]) -> str:

@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-`movie-pick` is a personal learning project: a Python CLI that recommends movies using the Claude API, the user's ratings, their streaming subscriptions, and IMDb/Rotten Tomatoes scores. It is a personal project, so keep Valtech and client data out of it (code, tests, sample data).
+`movie-pick` is a personal learning project: a Python CLI and local web UI that recommends movies and TV shows using the Claude API, the user's ratings, their streaming subscriptions, and IMDb/Rotten Tomatoes scores. It is a personal project, so keep Valtech and client data out of it (code, tests, sample data).
 
 ## Commands (Windows / PowerShell)
 
@@ -33,6 +33,8 @@ Claude Code setup in `.claude/`: a PostToolUse hook (`settings.json` -> `hooks/p
 - `src/movie_pick/web.py` + `templates/index.html`: local Flask UI (`movie-pick web [--port 5000]`, binds 127.0.0.1 only). JSON API under `/api/*` reuses `store` and `pipeline.run`; user-facing errors come from `pipeline.USER_ERRORS` (shared with the CLI) and map to HTTP 400. A `before_request` guard rejects foreign `Host` (DNS rebinding), foreign `Origin`, and non-JSON POST/DELETE; `/api/state` returns only booleans for keys. The page inserts all server text with `textContent`, never `innerHTML`.
 
 - Watchlist: `store.py` keeps `watchlist.json` (`[{title, year}]`; `mark_watched` removes the entry and rates it, validating first). Watchlisted titles are excluded from every suggestion path via the `exclude` argument of `pipeline._collect` (CLI and web pass the watchlist titles). `pipeline.watchlist_status` fetches streaming and scores on demand (CLI `watchlist list --check`, web "Check availability"), never on page load.
+
+- TV shows: one `media` value (`"movie"` default, or `"tv"`) runs through every layer. `TmdbClient(media="tv")` uses the `/search/tv`, `/tv/{id}` endpoints and TMDB's `name`/`first_air_date` fields; `Movie.media` and `Movie.url` carry it to the output. Pipeline entry points, `recommender.suggest/similar` and the store take `media=`; TV ratings live in `tv_ratings.json`, and TV watchlist items have `"media": "tv"` (no key = movie). Claude sees the same-media ratings, plus the other media's ratings as a taste hint (`other_ratings`). CLI: `--tv` on rate, ratings, suggest, similar, lookup and watchlist; web: a `media` field in the JSON bodies.
 
 Design rule: Claude only proposes and explains; availability and scores must always come from the APIs, never from the model.
 

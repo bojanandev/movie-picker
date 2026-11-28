@@ -148,7 +148,7 @@ class FakeTmdb:
 
 
 def fake_suggest(picks):
-    def f(text, ratings, count, client=None):
+    def f(text, ratings, count, client=None, **_):
         return picks
     return f
 
@@ -219,7 +219,7 @@ def test_cli_prints_results(monkeypatch, capsys):
     store.set_country("NL")
     store.add_service("Netflix")
     monkeypatch.setattr(recommender, "suggest", fake_suggest(PICKS))
-    monkeypatch.setattr(pipeline, "TmdbClient", lambda: TMDB)
+    monkeypatch.setattr(pipeline, "TmdbClient", lambda **_: TMDB)
     assert cli.main(["suggest", "heist", "--count", "1"]) == 0
     out = capsys.readouterr().out
     assert "1. Heat (1995)" in out and "Streaming: Netflix" in out

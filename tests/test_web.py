@@ -75,12 +75,13 @@ def test_suggest_maps_results_and_passes_options(client, monkeypatch):
     body = res.get_json()
     assert body["notes"] == ["a note"]
     assert body["results"] == [{"title": "Heat", "id": 1,
-                                "tmdb_url": "https://www.themoviedb.org/movie/1",
+                                "media": "movie", "tmdb_url": "https://www.themoviedb.org/movie/1",
                                 "year": 1995, "reason": "tense heist",
                                 "providers": ["Netflix"], "mine": ["Netflix"],
                                 "imdb": 8.3, "rt": 94}]
     assert seen == {"kind": "similar", "text": "Heat", "any_service": True, "count": 3,
-                    "min_imdb": 7.5, "min_rt": None, "exclude": []}
+                    "min_imdb": 7.5, "min_rt": None, "exclude": [],
+                    "media": "movie", "other_ratings": {}}
 
 
 def test_similar_default_uses_tmdb_not_claude(client, monkeypatch):
@@ -103,7 +104,7 @@ def test_similar_default_uses_tmdb_not_claude(client, monkeypatch):
 def test_lookup_endpoint(client, monkeypatch):
     store.add_service("Netflix")
 
-    def fake_lookup(title, country):
+    def fake_lookup(title, country, **_):
         return (pipeline.Result(recommender.Pick("Heat", 1995, ""), Movie(1, "Heat", 1995),
                                 ["Netflix", "Hulu"], Scores(8.3, None)), [])
 

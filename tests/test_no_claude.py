@@ -105,7 +105,7 @@ def test_cli_lookup_prints_services_match(monkeypatch, capsys):
     store.add_service("Netflix")
     result = pipeline.Result(recommender.Pick("Heat", 1995, ""), Movie(1, "Heat", 1995),
                              ["Netflix", "Hulu"], Scores(8.3, 94))
-    monkeypatch.setattr(pipeline, "lookup", lambda title, country: (result, []))
+    monkeypatch.setattr(pipeline, "lookup", lambda title, country, **_: (result, []))
     assert cli.main(["lookup", "heat"]) == 0
     out = capsys.readouterr().out
     assert "Heat (1995)" in out and "Streaming: Netflix, Hulu" in out

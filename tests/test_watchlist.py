@@ -74,7 +74,7 @@ class FakeTmdb:
 
 
 def test_exclude_removes_watchlisted_title_from_suggestions(monkeypatch):
-    monkeypatch.setattr(recommender, "suggest", lambda text, ratings, count, client=None: [
+    monkeypatch.setattr(recommender, "suggest", lambda text, ratings, count, client=None, **_: [
         recommender.Pick("Heat", 1995, "a"), recommender.Pick("Se7en", 1995, "b")])
     results, notes = pipeline.run("suggest", "x", {}, ["Netflix"], "NL", count=5,
                                   tmdb_client=FakeTmdb(), exclude=["heat"])
@@ -97,7 +97,7 @@ def test_watchlist_status_found_missing_and_failed_items():
              {"title": "Alien", "year": 1900}, {"title": "Boom", "year": None}]
     tmdb = FakeTmdb(fail_for="Boom")
     pairs, notes = pipeline.watchlist_status(items, "NL", tmdb_client=tmdb)
-    assert [(t, r.movie.title, r.providers) for t, r in pairs] == [
+    assert [(t["title"], r.movie.title, r.providers) for t, r in pairs] == [
         ("Heat", "Heat", ["Netflix"]), ("Alien", "Alien", [])]  # Alien found via year-less retry
     assert any("'Ghost Movie' was not found" in n for n in notes)
     assert any("'Boom'" in n and "500" in n for n in notes)
@@ -132,7 +132,7 @@ def test_cli_list_check_uses_status(monkeypatch, capsys):
     store.add_to_watchlist("Heat")
     r = pipeline.Result(recommender.Pick("Heat", 1995, ""), Movie(1, "Heat", 1995),
                         ["Netflix"], Scores(8.3, None))
-    monkeypatch.setattr(pipeline, "watchlist_status", lambda items, country: ([("Heat", r)], []))
+    monkeypatch.setattr(pipeline, "watchlist_status", lambda items, country: ([({"title": "Heat"}, r)], []))
     assert cli.main(["watchlist", "list", "--check"]) == 0
     out = capsys.readouterr().out
     assert "On your services: Netflix" in out and "IMDb 8.3" in out
@@ -190,7 +190,7 @@ def test_web_check_availability(client, monkeypatch):
     store.add_service("Netflix")
     r = pipeline.Result(recommender.Pick("Heat", 1995, ""), Movie(1, "Heat", 1995),
                         ["Netflix"], Scores(8.3, 94))
-    monkeypatch.setattr(pipeline, "watchlist_status", lambda items, country: ([("Heat", r)], ["note"]))
+    monkeypatch.setattr(pipeline, "watchlist_status", lambda items, country: ([({"title": "Heat"}, r)], ["note"]))
     res = post(client, "/api/watchlist/check", {})
     body = res.get_json()
     assert res.status_code == 200 and body["notes"] == ["note"]

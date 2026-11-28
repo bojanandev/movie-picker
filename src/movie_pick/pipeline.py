@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 from . import recommender
 from .omdb import OmdbClient, OmdbError, Scores
-from .tmdb import Movie, TmdbClient, TmdbError, normalize
+from .tmdb import Movie, TmdbClient, TmdbError, check_media, normalize
 
 OVER_GENERATE = 3  # ask Claude for count * 3 candidates, since filtering removes some
 
@@ -144,25 +144,33 @@ def _collect(entries, tmdb, omdb, services, country, any_service, count, min_imd
 
 def run(kind, text, ratings, services, country, any_service=False, count=5,
         min_imdb=None, min_rt=None,
-        claude_client=None, tmdb_client=None, omdb_client=None, exclude=()):
-    """Claude proposes titles. Return (results, notes). kind is 'suggest' or 'similar'."""
+        claude_client=None, tmdb_client=None, omdb_client=None, exclude=(),
+        media="movie", other_ratings=None):
+    """Claude proposes titles. Return (results, notes). kind is 'suggest' or 'similar'.
+
+    media is 'movie' or 'tv'; `ratings` are of that media, `other_ratings` of the other one
+    (shown to Claude as a taste hint only).
+    """
+    check_media(media)
     _check_setup(country, services, any_service)
     omdb = _omdb(omdb_client, min_imdb is not None or min_rt is not None)
-    tmdb = tmdb_client or TmdbClient()
+    tmdb = tmdb_client or TmdbClient(media=media)
     tmdb.check()  # fail on bad TMDB credentials before the paid Claude call
     ask = recommender.suggest if kind == "suggest" else recommender.similar
-    candidates = ask(text, ratings, count=count * OVER_GENERATE, client=claude_client)
+    candidates = ask(text, ratings, count=count * OVER_GENERATE, client=claude_client,
+                     media=media, other_ratings=other_ratings)
     return _collect([(p, None) for p in candidates], tmdb, omdb, services, country,
                     any_service, count, min_imdb, min_rt, exclude)
 
 
 def run_tmdb_similar(title, ratings, services, country, any_service=False, count=5,
                      min_imdb=None, min_rt=None, tmdb_client=None, omdb_client=None,
-                     exclude=()):
+                     exclude=(), media="movie"):
     """No Claude: TMDB's own recommendations for a title. Return (results, notes)."""
+    check_media(media)
     _check_setup(country, services, any_service)
     omdb = _omdb(omdb_client, min_imdb is not None or min_rt is not None)
-    tmdb = tmdb_client or TmdbClient()
+    tmdb = tmdb_client or TmdbClient(media=media)
     tmdb.check()
     source = tmdb.find_movie(title, exact=False)
     if source is None:
@@ -179,19 +187,28 @@ def run_tmdb_similar(title, ratings, services, country, any_service=False, count
 
 
 def watchlist_status(items, country, tmdb_client=None, omdb_client=None):
-    """No Claude: streaming and scores for each watchlist item.
+    """No Claude: streaming and scores for each watchlist item (movies and shows).
 
-    Returns ([(watchlist title, Result)], notes). A title TMDB can't find, or a
+    Returns ([(watchlist item, Result)], notes). A title TMDB can't find, or a
     per-item failure, becomes a note and doesn't stop the others.
     """
     if not country:
         raise PipelineError("Set your country first: movie-pick config country NL")
     omdb = _omdb(omdb_client, False)
-    tmdb = tmdb_client or TmdbClient()
-    tmdb.check()
+    clients = {}
+
+    def client_for(media):
+        if tmdb_client is not None:
+            return tmdb_client
+        if media not in clients:
+            clients[media] = TmdbClient(media=media)
+        return clients[media]
+
+    client_for("movie").check()
     pairs, notes = [], []
     for item in items:
         title = item["title"]
+        tmdb = client_for("tv" if item.get("media") == "tv" else "movie")
         try:
             movie = (tmdb.find_movie(title, item.get("year"), exact=False)
                      or tmdb.find_movie(title, None, exact=False))
@@ -209,17 +226,18 @@ def watchlist_status(items, country, tmdb_client=None, omdb_client=None):
             except OmdbError as e:
                 notes.append(f"Scores unavailable: {e}")
                 omdb = None
-        pairs.append((title, Result(recommender.Pick(movie.title, movie.year or 0, ""),
-                                    movie, providers, scores)))
+        pairs.append((item, Result(recommender.Pick(movie.title, movie.year or 0, ""),
+                                   movie, providers, scores)))
     return pairs, notes
 
 
-def lookup(title, country, tmdb_client=None, omdb_client=None):
+def lookup(title, country, tmdb_client=None, omdb_client=None, media="movie"):
     """No Claude: where one title streams and its scores. Return (Result, notes)."""
+    check_media(media)
     if not country:
         raise PipelineError("Set your country first: movie-pick config country NL")
     omdb = _omdb(omdb_client, False)
-    tmdb = tmdb_client or TmdbClient()
+    tmdb = tmdb_client or TmdbClient(media=media)
     tmdb.check()
     movie = tmdb.find_movie(title, exact=False)
     if movie is None:
