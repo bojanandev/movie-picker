@@ -90,7 +90,8 @@ def build_parser() -> argparse.ArgumentParser:
     wl.add_argument("rating", nargs="?", help="with 'watched': your rating, 0.5-5")
     wl.add_argument("--year", type=int, help="with 'add': release year, helps matching")
     wl.add_argument("--check", action="store_true",
-                    help="with 'list': also show streaming services and scores")
+                    help="with 'list': also show streaming services and scores, "
+                         "highest IMDb rating first")
 
     sub.add_parser("where", help="show where your data is stored (SQLite database)")
 

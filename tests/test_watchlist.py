@@ -226,3 +226,24 @@ def test_web_check_availability_caches_per_title(client, monkeypatch):
 
     post(client, "/api/watchlist/check", {"refresh": True})
     assert calls[-1] == ["Heat", "Alien"]
+
+
+def test_watchlist_status_sorts_by_imdb_highest_first_unscored_last():
+    class Omdb:
+        SCORES = {"tt1": Scores(6.1), "tt2": None, "tt3": Scores(8.4), "tt4": Scores(7.0)}
+
+        def get_scores(self, imdb_id):
+            return self.SCORES[imdb_id] or Scores()
+
+    class Tmdb(FakeTmdb):
+        IDS = {"Low": 1, "None": 2, "High": 3, "Mid": 4}
+
+        def find_movie(self, title, year=None, exact=True):
+            return Movie(self.IDS[title], title, 2000)
+
+        def details(self, movie_id, country):
+            return [], f"tt{movie_id}"
+
+    items = [{"title": t} for t in ("Low", "None", "High", "Mid")]
+    pairs, _ = pipeline.watchlist_status(items, "NL", tmdb_client=Tmdb(), omdb_client=Omdb())
+    assert [i["title"] for i, _ in pairs] == ["High", "Mid", "Low", "None"]
