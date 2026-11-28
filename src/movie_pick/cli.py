@@ -59,8 +59,10 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("key", choices=["country"])
     c.add_argument("value")
 
-    g = sub.add_parser("suggest", help="get recommendations for a mood or request")
-    g.add_argument("request")
+    g = sub.add_parser("suggest", help="get recommendations for a mood or request, or with "
+                                       "no request: picks for you from your ratings alone")
+    g.add_argument("request", nargs="?",
+                   help="what you are in the mood for; leave out for 'For you' picks")
     m = sub.add_parser("similar", help="find movies (or shows) similar to one you name")
     m.add_argument("title")
     for cmd in (g, m):
@@ -277,7 +279,10 @@ def main(argv: list[str] | None = None) -> int:
                 results, notes = pipeline.run_tmdb_similar(args.title, *common, **options)
             else:
                 text = args.request if args.cmd == "suggest" else args.title
-                results, notes = pipeline.run(args.cmd, text, *common, **options, ai=args.ai,
+                kind = args.cmd
+                if kind == "suggest" and not (text or "").strip():
+                    kind, text = "for_you", None
+                results, notes = pipeline.run(kind, text, *common, **options, ai=args.ai,
                                               other_ratings=store.get_ratings(_other(media)))
             sources = {src for r in results for src in r.pick.sources}
             _print_results(results, notes, show_sources=len(sources) > 1)

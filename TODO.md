@@ -26,7 +26,10 @@
   - Done: a "Quick rate" panel on the Ratings tab (well-known titles from TMDB, 1-5 stars or "Haven't seen", keys 1-5/S/U, Undo; CLI `quickrate`), and importing Letterboxd `ratings.csv` or the IMDb ratings export with a preview (web Ratings tab; CLI `import FILE [--dry-run] [--overwrite]`). Ratings allow half stars (0.5-5) everywhere.
   - Possible follow-up: a way to reset the "Haven't seen" list.
 
-- [ ] **Mark as watched** from the watchlist: move a title to watched and rate it in one step.
+- [x] **Mark as watched** from the watchlist: move a title to watched and rate it in one step.
+  - Done: the rating is required (half-star picker on the web, Save disabled until picked; CLI needs RATING).
+
+- [x] **Suggest movies based on your taste**: one-click "For you" picks from your ratings alone (default Discover mode; CLI `suggest` with no request). Long rating lists send only the highest and lowest rated titles.
 
 - [ ] **"Not interested"** button to dismiss a suggestion so it doesn't come back (store dismissed titles and exclude them from future suggestions).
 

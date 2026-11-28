@@ -12,6 +12,7 @@ from .cli import MAX_COUNT
 ALLOWED_HOSTS = {"localhost", "127.0.0.1"}
 WATCH_CACHE_SECONDS = 6 * 3600  # streaming/scores for watchlist cards, per title
 MAX_UPLOAD_BYTES = 8 * 1024 * 1024  # a CSV export sent as JSON text
+KINDS = ("for_you", "suggest", "similar", "similar_claude")
 
 
 def _error(message: str, status: int = 400):
@@ -214,14 +215,15 @@ def create_app() -> Flask:
     @api
     def suggest():
         data = _body()
-        # suggest = mood via Claude; similar = TMDB recommendations; similar_claude = via Claude
+        # suggest = mood via AI; for_you = AI from ratings only (no text);
+        # similar = TMDB recommendations; similar_claude = via AI
         kind = data.get("kind", "suggest")
-        if kind not in ("suggest", "similar", "similar_claude"):
-            raise ValueError("kind must be 'suggest', 'similar' or 'similar_claude'")
+        if kind not in KINDS:
+            raise ValueError("kind must be one of: " + ", ".join(KINDS))
         count = _number(data, "count", int) or 5
         if not 1 <= count <= MAX_COUNT:
             raise ValueError(f"count must be a whole number from 1 to {MAX_COUNT}")
-        text = _text(data, "text")
+        text = None if kind == "for_you" else _text(data, "text")
         media = _media(data)
         other = "movie" if media == "tv" else "tv"
         services = store.get_services()
@@ -237,7 +239,7 @@ def create_app() -> Flask:
             results, notes = pipeline.run_tmdb_similar(text, *common, **options)
         else:
             results, notes = pipeline.run(
-                "similar" if kind == "similar_claude" else "suggest", text, *common, **options,
+                "similar" if kind == "similar_claude" else kind, text, *common, **options,
                 other_ratings=store.get_ratings(other), ai=ai)
         return jsonify(results=[_result_json(r, services) for r in results], notes=notes)
 
