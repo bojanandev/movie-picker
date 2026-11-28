@@ -7,4 +7,4 @@ API/
 .pytest_cache/
 *.pyc
 .claude/settings.local.json
-data.backup/
+data.backup*/

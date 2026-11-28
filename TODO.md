@@ -12,4 +12,4 @@
 
 - [ ] **Work on the design** of the web UI (`templates/index.html`): layout, typography, colours and overall look and feel.
 
-- [ ] **Move data storage to SQLite** in a user data folder outside the repo (e.g. `%APPDATA%\movie-picker`), instead of JSON files in `data/`. Include a one-time migration of the existing JSON files (ratings, TV ratings, watchlist, services, config).
+- [x] **Move data storage to SQLite** in a user data folder outside the repo (e.g. `%APPDATA%\movie-picker`), instead of JSON files in `data/`. Include a one-time migration of the existing JSON files (ratings, TV ratings, watchlist, services, config).
