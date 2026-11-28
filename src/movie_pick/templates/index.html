@@ -252,9 +252,9 @@
     <div class="wl-head">
       <div>
         <h2 id="watch-h">Watchlist</h2>
-        <p class="sub" style="margin:0">Check where everything streams now, with posters, cast and scores.</p>
+        <p class="sub" style="margin:0">Where everything streams, with posters, cast and scores. Refreshed every few hours.</p>
       </div>
-      <button type="button" id="watch-check" class="primary">Check availability</button>
+      <button type="button" id="watch-check" class="small">↻ Refresh</button>
     </div>
     <div id="watchlist" class="grid-2"></div>
     <ul id="watch-notes" class="notes"></ul>
@@ -319,7 +319,9 @@
 <script>
 const $ = (id) => document.getElementById(id);
 let watchItems = [];      // [{title, year, media?}] from /api/state
-let availability = {};    // watchKey(media, title) -> result from "Check availability"
+let availability = {};    // watchKey(media, title) -> full result for a watchlist card
+let watchLoading = false;
+const watchTried = new Set();  // keys already asked for, so a title TMDB can't find isn't re-asked on every change
 let ratingEntries = [];   // [title, value, media]
 let ratingFilter = "all";
 const mediaOf = (item) => (item.media === "tv" ? "tv" : "movie");
@@ -360,6 +362,7 @@ const TABS = ["discover", "watchlist", "ratings", "settings"];
 function showTab() {
   const name = TABS.includes(location.hash.slice(1)) ? location.hash.slice(1) : "discover";
   for (const t of TABS) $("tab-" + t).hidden = t !== name;
+  if (name === "watchlist") loadWatchDetails();
   for (const a of document.querySelectorAll("nav a")) {
     if (a.dataset.tab === name) a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
@@ -406,6 +409,7 @@ async function loadState() {
   watchItems = s.watchlist;
   $("wl-count").textContent = String(watchItems.length);
   renderWatchlist();
+  if (!$("tab-watchlist").hidden) loadWatchDetails();
 
   ratingEntries = [
     ...Object.entries(s.ratings).map(([t, v]) => [t, v, "movie"]),
@@ -530,6 +534,8 @@ function renderResult(r) {
     add.disabled = true;
     try {
       await api("POST", "/api/watchlist", { title: r.title, year: r.year, tmdb_id: r.id, media });
+      availability[watchKey(media, r.title)] = r;  // the card already has everything
+      watchTried.add(watchKey(media, r.title));
       add.textContent = "✓ On watchlist"; add.classList.remove("primary");
       await loadState();
     } catch (e) { add.disabled = false; showError(e.message); }
@@ -572,29 +578,38 @@ function renderWatchlist() {
     remove.addEventListener("click", () =>
       act(() => api("DELETE", "/api/watchlist", { title: item.title, media })));
     actions.append(watched, remove);
-    const body = info ? [] : [el("p", { className: "facts", textContent: "Check availability to see where it streams." })];
+    const body = info ? [] : [el("p", { className: "facts" }, ...(watchLoading
+      ? [el("span", { className: "spinner" }), "Loading poster, details and streaming…"]
+      : ["Details not available right now."]))];
     const card = titleCard(r, { media, url, actions, body });
     if (!info) card.classList.add("compact");
     box.append(card);
   }
 }
 
-$("watch-check").addEventListener("click", async () => {
+// Fills the watchlist cards. The server caches each title for a few hours, so this is
+// cheap on repeat visits; only titles not seen yet go to TMDB/OMDb. refresh = ask again.
+async function loadWatchDetails(refresh = false) {
+  const missing = watchItems.some((i) => !watchTried.has(watchKey(mediaOf(i), i.title)));
+  if (watchLoading || !watchItems.length || (!missing && !refresh)) return;
+  watchLoading = true;
+  for (const i of watchItems) watchTried.add(watchKey(mediaOf(i), i.title));
   const btn = $("watch-check");
   btn.disabled = true;
-  const label = btn.textContent;
-  btn.replaceChildren(el("span", { className: "spinner" }), "Checking…");
-  $("watch-notes").replaceChildren();
+  btn.replaceChildren(el("span", { className: "spinner" }), refresh ? "Refreshing…" : "Loading…");
+  renderWatchlist();
   try {
-    showError("");
-    const data = await api("POST", "/api/watchlist/check", {});
-    availability = {};
+    const data = await api("POST", "/api/watchlist/check", { refresh });
     for (const r of data.results) availability[watchKey(r.watch_media, r.watch_title)] = r;
-    renderWatchlist();
-    for (const n of data.notes) $("watch-notes").append(el("li", { textContent: n }));
+    $("watch-notes").replaceChildren(...data.notes.map((n) => el("li", { textContent: n })));
   } catch (e) { showError(e.message); }
-  finally { btn.disabled = false; btn.textContent = label; }
-});
+  finally {
+    watchLoading = false;
+    btn.disabled = false; btn.textContent = "↻ Refresh";
+    renderWatchlist();
+  }
+}
+$("watch-check").addEventListener("click", () => { showError(""); loadWatchDetails(true); });
 
 /* ---------- ratings ---------- */
 function renderRatings() {
