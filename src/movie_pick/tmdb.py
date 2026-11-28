@@ -197,6 +197,21 @@ class TmdbClient:
         items = self._get(f"/{self.media}/{movie_id}/recommendations").get("results", [])
         return [self._movie(i) for i in items if i.get(name)]
 
+    def well_known(self, page: int = 1) -> list[tuple[Movie, Info]]:
+        """Titles most people have seen (TMDB discover, most votes first), with poster and
+        plot from the same list call. 20 per page; used by the quick rate screen."""
+        name = _FIELDS[self.media][0]
+        data = self._get(f"/discover/{self.media}", sort_by="vote_count.desc", page=page,
+                         include_adult="false")
+        out = []
+        for item in data.get("results", []):
+            if not item.get(name) or not isinstance(item.get("id"), int):
+                continue
+            info = Info(poster=_image(item.get("poster_path"), "w342"),
+                        overview=item.get("overview") or "")
+            out.append((self._movie(item), info))
+        return out
+
     def details(self, movie_id: int, country: str) -> tuple[list[str], str | None]:
         """One call: (subscription streaming services in a country, IMDb id)."""
         providers, imdb_id, _ = self.details_full(movie_id, country)

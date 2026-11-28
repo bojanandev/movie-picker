@@ -6,11 +6,12 @@ from urllib.parse import urlparse
 
 from flask import Flask, jsonify, render_template, request
 
-from . import pipeline, store
+from . import importer, pipeline, store
 from .cli import MAX_COUNT
 
 ALLOWED_HOSTS = {"localhost", "127.0.0.1"}
 WATCH_CACHE_SECONDS = 6 * 3600  # streaming/scores for watchlist cards, per title
+MAX_UPLOAD_BYTES = 8 * 1024 * 1024  # a CSV export sent as JSON text
 
 
 def _error(message: str, status: int = 400):
@@ -90,6 +91,7 @@ def api(view):
 
 def create_app() -> Flask:
     app = Flask(__name__)
+    app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_BYTES
     # (country, media, lower title) -> (time, result json without "mine"). In memory only,
     # so the Watchlist tab can show full cards on every visit without re-asking TMDB/OMDb.
     watch_cache: dict[tuple, tuple[float, dict]] = {}
@@ -130,7 +132,7 @@ def create_app() -> Flask:
     @api
     def rate():
         data = _body()
-        rating = _number(data, "rating", int)
+        rating = _number(data, "rating", float)
         if rating is None:
             raise ValueError("rating is required")
         store.set_rating(_text(data, "title"), rating, _media(data))
@@ -141,6 +143,54 @@ def create_app() -> Flask:
     def unrate():
         data = _body()
         return jsonify(removed=store.remove_rating(_text(data, "title"), _media(data)))
+
+    @app.get("/api/rate/queue")
+    @api
+    def rate_queue():
+        media = _media(request.args)
+        page = _number(request.args, "page", int) or 1
+        exclude = [*store.get_ratings(media), *store.get_skips(media),
+                   *(w["title"] for w in store.get_watchlist(media))]
+        cards, next_page = pipeline.rate_queue(exclude, page, media=media)
+        return jsonify(next_page=next_page, cards=[{
+            "title": m.title, "year": m.year, "id": m.id, "media": m.media,
+            "tmdb_url": m.url, "poster": info.poster, "overview": info.overview,
+        } for m, info in cards])
+
+    @app.post("/api/rate/skip")
+    @api
+    def rate_skip():
+        data = _body()
+        store.add_skip(_text(data, "title"), _media(data))
+        return jsonify(ok=True)
+
+    @app.delete("/api/rate/skip")
+    @api
+    def rate_unskip():
+        data = _body()
+        return jsonify(removed=store.remove_skip(_text(data, "title"), _media(data)))
+
+    @app.post("/api/import/preview")
+    @api
+    def import_preview():
+        parsed = importer.parse(_text(_body(), "csv"))
+        current = {m: {t.lower(): v for t, v in store.get_ratings(m).items()}
+                   for m in ("movie", "tv")}
+        return jsonify(source=parsed.source, skipped=parsed.skipped, rows=[{
+            "title": r.title, "year": r.year, "media": r.media, "rating": r.rating,
+            "original": r.original, "current": current[r.media].get(r.title.lower()),
+        } for r in parsed.rows])
+
+    @app.post("/api/import")
+    @api
+    def import_apply():
+        data = _body()
+        parsed = importer.parse(_text(data, "csv"))
+        overwrite = bool(data.get("overwrite"))
+        counts = {m: store.import_ratings([(r.title, r.rating) for r in parsed.rows
+                                           if r.media == m], m, overwrite)
+                  for m in ("movie", "tv")}
+        return jsonify(source=parsed.source, skipped=parsed.skipped, **counts)
 
     @app.post("/api/services")
     @api
@@ -205,7 +255,7 @@ def create_app() -> Flask:
     @api
     def watch_done():
         data = _body()
-        rating = _number(data, "rating", int)
+        rating = _number(data, "rating", float)
         if rating is None:
             raise ValueError("rating is required")
         store.mark_watched(_text(data, "title"), rating, _media(data))

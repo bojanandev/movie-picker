@@ -22,8 +22,9 @@
 
 - [x] **Move data storage to SQLite** in a user data folder outside the repo (e.g. `%APPDATA%\movie-picker`), instead of JSON files in `data/`. Include a one-time migration of the existing JSON files (ratings, TV ratings, watchlist, services, config).
 
-- [ ] **Easier rating**, since suggestions improve with more ratings.
-  - A quick "rate what you've seen" screen (swipe or one-click stars through popular titles), and/or importing ratings from IMDb or Letterboxd CSV exports.
+- [x] **Easier rating**, since suggestions improve with more ratings.
+  - Done: a "Quick rate" panel on the Ratings tab (well-known titles from TMDB, 1-5 stars or "Haven't seen", keys 1-5/S/U, Undo; CLI `quickrate`), and importing Letterboxd `ratings.csv` or the IMDb ratings export with a preview (web Ratings tab; CLI `import FILE [--dry-run] [--overwrite]`). Ratings allow half stars (0.5-5) everywhere.
+  - Possible follow-up: a way to reset the "Haven't seen" list.
 
 - [ ] **Mark as watched** from the watchlist: move a title to watched and rate it in one step.
 

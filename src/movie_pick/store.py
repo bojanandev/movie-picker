@@ -35,7 +35,7 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS ratings (
     media  TEXT NOT NULL CHECK (media IN ('movie', 'tv')),
     title  TEXT NOT NULL,
-    rating INTEGER NOT NULL CHECK (rating BETWEEN 1 AND 5),
+    rating REAL NOT NULL CHECK (rating BETWEEN 0.5 AND 5 AND rating * 2 = CAST(rating * 2 AS INTEGER)),
     PRIMARY KEY (media, title)
 );
 CREATE TABLE IF NOT EXISTS watchlist (
@@ -50,7 +50,44 @@ CREATE TABLE IF NOT EXISTS services (
     name TEXT NOT NULL UNIQUE COLLATE NOCASE
 );
 CREATE TABLE IF NOT EXISTS config (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS rate_skips (
+    media TEXT NOT NULL CHECK (media IN ('movie', 'tv')),
+    title TEXT NOT NULL,
+    PRIMARY KEY (media, title)
+);
 """
+_schema_checked: set[str] = set()  # databases already brought up to date in this process
+SCHEMA_VERSION = "2"  # 2: ratings allow half stars (0.5-5)
+
+
+def _upgrade(path: Path, conn: sqlite3.Connection) -> None:
+    """Bring an older database up to date: new tables, and half-star ratings (version 2).
+    Before changing the ratings table a copy of the database is saved next to it."""
+    conn.executescript(SCHEMA)
+    sql = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'ratings'").fetchone()[0]
+    if "BETWEEN 1 AND 5" not in sql:
+        return
+    backup = path.with_name(path.name + ".before-half-stars")
+    if not backup.exists():
+        shutil.copy2(path, backup)
+    new_table = SCHEMA.split("CREATE TABLE IF NOT EXISTS ratings")[1].split(";")[0]
+    with conn:  # SQLite can't change a CHECK constraint, so the table is rebuilt
+        conn.execute("CREATE TABLE ratings_v2" + new_table)
+        conn.execute("INSERT INTO ratings_v2 SELECT media, title, rating FROM ratings ORDER BY rowid")
+        conn.execute("DROP TABLE ratings")
+        conn.execute("ALTER TABLE ratings_v2 RENAME TO ratings")
+        conn.execute("INSERT OR REPLACE INTO meta VALUES ('schema_version', ?)", (SCHEMA_VERSION,))
+
+
+def check_rating(value) -> int | float:
+    """A rating from 0.5 to 5 in half stars; returned as int when whole (4, not 4.0)."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise ValueError("rating must be a number from 0.5 to 5") from None
+    if isinstance(value, bool) or not 0.5 <= number <= 5 or (number * 2) % 1:
+        raise ValueError("rating must be from 0.5 to 5, in steps of 0.5")
+    return int(number) if number.is_integer() else number
 
 
 def _default_data_dir() -> Path:
@@ -96,6 +133,9 @@ def _db():
         _create_db(path)
     conn = _connect(path)
     try:
+        if str(path) not in _schema_checked:
+            _upgrade(path, conn)
+            _schema_checked.add(str(path))
         with conn:
             yield conn
     finally:
@@ -123,7 +163,7 @@ def _create_db(path: Path) -> None:
         with conn:
             conn.executescript(SCHEMA)
             _import(conn, data)
-            conn.execute("INSERT INTO meta VALUES ('schema_version', '1')")
+            conn.execute("INSERT INTO meta VALUES ('schema_version', ?)", (SCHEMA_VERSION,))
             if found:
                 conn.execute("INSERT INTO meta VALUES ('migrated_from', ?)", (str(src),))
                 conn.execute("INSERT INTO meta VALUES ('migrated_at', ?)",
@@ -148,7 +188,7 @@ def _import(conn: sqlite3.Connection, data: dict) -> None:
     for media, name in (("movie", "ratings.json"), ("tv", "tv_ratings.json")):
         for title, rating in (data[name] or {}).items():
             conn.execute("INSERT OR REPLACE INTO ratings VALUES (?, ?, ?)",
-                         (media, title, int(rating)))
+                         (media, title, check_rating(rating)))
     for item in data["watchlist.json"] or []:
         conn.execute("INSERT INTO watchlist (media, title, year, tmdb_id) VALUES (?, ?, ?, ?)",
                      (item_media(item), item["title"], item.get("year"), item.get("tmdb_id")))
@@ -173,17 +213,16 @@ def _check_media(media: str) -> str:
     return media
 
 
-def get_ratings(media: str = "movie") -> dict[str, int]:
+def get_ratings(media: str = "movie") -> dict[str, int | float]:
     _check_media(media)
     with _db() as conn:
         rows = conn.execute("SELECT title, rating FROM ratings WHERE media = ? ORDER BY rowid",
                             (media,)).fetchall()
-    return {r["title"]: r["rating"] for r in rows}
+    return {r["title"]: check_rating(r["rating"]) for r in rows}
 
 
-def set_rating(title: str, rating: int, media: str = "movie") -> None:
-    if not 1 <= rating <= 5:
-        raise ValueError("rating must be between 1 and 5")
+def set_rating(title: str, rating: int | float, media: str = "movie") -> None:
+    rating = check_rating(rating)
     if not title.strip():
         raise ValueError("title is required")
     _check_media(media)
@@ -202,6 +241,64 @@ def remove_rating(title: str, media: str = "movie") -> bool:
 
 
 # --- streaming services (names compared ignoring case, original order kept) ---
+def import_ratings(rows: list[tuple[str, int | float]], media: str = "movie",
+                   overwrite: bool = False) -> dict[str, int]:
+    """Save many ratings in one transaction. A title that is already rated (ignoring case)
+    keeps its rating unless overwrite=True. Returns counts: added, updated, kept."""
+    _check_media(media)
+    try:
+        rows = [(title, check_rating(rating)) for title, rating in rows]
+    except ValueError:
+        raise ValueError("invalid rating in the import") from None
+    for title, _rating in rows:
+        if not title.strip():
+            raise ValueError("a title in the import is empty")
+    counts = {"added": 0, "updated": 0, "kept": 0}
+    with _db() as conn:
+        existing = {r["title"].lower(): (r["title"], r["rating"]) for r in conn.execute(
+            "SELECT title, rating FROM ratings WHERE media = ?", (media,))}
+        for title, rating in rows:
+            title = title.strip()
+            old = existing.get(title.lower())
+            if old is None:
+                conn.execute("INSERT INTO ratings VALUES (?, ?, ?)", (media, title, rating))
+                counts["added"] += 1
+            elif overwrite and old[1] != rating:
+                conn.execute("UPDATE ratings SET rating = ? WHERE media = ? AND title = ?",
+                             (rating, media, old[0]))
+                counts["updated"] += 1
+            else:
+                counts["kept"] += 1
+            existing[title.lower()] = (old[0] if old else title,
+                                       rating if old is None or overwrite else old[1])
+    return counts
+
+
+def get_skips(media: str = "movie") -> list[str]:
+    """Titles marked "haven't seen" on the quick rate screen."""
+    _check_media(media)
+    with _db() as conn:
+        rows = conn.execute("SELECT title FROM rate_skips WHERE media = ? ORDER BY rowid",
+                            (media,)).fetchall()
+    return [r["title"] for r in rows]
+
+
+def add_skip(title: str, media: str = "movie") -> None:
+    if not title.strip():
+        raise ValueError("title is required")
+    _check_media(media)
+    with _db() as conn:
+        conn.execute("INSERT OR IGNORE INTO rate_skips VALUES (?, ?)", (media, title.strip()))
+
+
+def remove_skip(title: str, media: str = "movie") -> bool:
+    _check_media(media)
+    with _db() as conn:
+        cur = conn.execute("DELETE FROM rate_skips WHERE media = ? AND title = ?",
+                           (media, title.strip()))
+    return cur.rowcount > 0
+
+
 def get_services() -> list[str]:
     with _db() as conn:
         return [r["name"] for r in conn.execute("SELECT name FROM services ORDER BY id")]
@@ -280,13 +377,12 @@ def remove_from_watchlist(title: str, media: str = "movie") -> bool:
     return bool(ids)
 
 
-def mark_watched(title: str, rating: int, media: str = "movie") -> None:
+def mark_watched(title: str, rating: int | float, media: str = "movie") -> None:
     """Take a title off the watchlist and rate it, in one transaction.
 
     Nothing changes if the input is invalid.
     """
-    if not 1 <= rating <= 5:
-        raise ValueError("rating must be between 1 and 5")
+    rating = check_rating(rating)
     _check_media(media)
     with _db() as conn:
         row = _find(conn, title, media)

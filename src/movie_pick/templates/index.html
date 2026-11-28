@@ -156,6 +156,32 @@
   .filter button { padding: 4px 12px; font-size: .85rem; border-radius: 999px; }
   .filter button[aria-pressed="true"] { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
 
+  /* Quick rate */
+  .qr-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+  .qr-card { display: grid; grid-template-columns: 150px 1fr; gap: 20px; align-items: start; min-height: 225px; }
+  .qr-card .poster { width: 150px; font-size: 2.6rem; }
+  .qr-card h3 { font: 700 1.35rem/1.25 Georgia, "Times New Roman", serif; }
+  .qr-card h3 a { text-decoration: none; }
+  .qr-card .overview { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+  /* Half-star picker: each star has a left (x.5) and right (x) button over it */
+  .picker { display: flex; align-items: center; gap: 2px; margin-top: 14px; }
+  .pstar { position: relative; font-size: 2.3rem; line-height: 1.1; color: var(--line); user-select: none; }
+  .pstar[data-fill="full"] { color: var(--accent); }
+  .pstar[data-fill="half"] { color: transparent; -webkit-background-clip: text; background-clip: text;
+                             background-image: linear-gradient(90deg, var(--accent) 50%, var(--line) 50%); }
+  .pstar button { position: absolute; top: 0; bottom: 0; width: 50%; padding: 0; border: 0; border-radius: 0;
+                  background: transparent; cursor: pointer; }
+  .pstar button.l { left: 0; } .pstar button.r { right: 0; }
+  .plabel { margin-left: 12px; color: var(--muted); min-width: 3em; font-variant-numeric: tabular-nums; }
+  .qr-foot { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
+  .qr-foot .muted { font-size: .85rem; }
+  kbd { font: .75rem ui-monospace, monospace; border: 1px solid var(--line); border-bottom-width: 2px;
+        border-radius: 4px; padding: 0 4px; color: var(--muted); }
+  @media (max-width: 560px) { .qr-card { grid-template-columns: 96px 1fr; gap: 14px; } .qr-card .poster { width: 96px; } }
+  #import-preview ul.list { max-height: 240px; overflow-y: auto; margin-top: 8px; font-size: .88rem; }
+  #import-preview ul.list li { padding: 6px 4px; }
+  input[type=file] { font-size: .85rem; color: var(--muted); max-width: 100%; }
+
   .settings { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 18px; align-items: start; }
   .panel h3 { font: 700 1.1rem Georgia, serif; margin-bottom: 4px; }
   .panel .sub { font-size: .88rem; margin-bottom: 12px; }
@@ -263,8 +289,26 @@
   <!-- Ratings -->
   <section id="tab-ratings" role="tabpanel" aria-labelledby="ratings-h" hidden>
     <h2 id="ratings-h">My ratings</h2>
-    <p class="sub">The AI modes use these to learn your taste.</p>
+    <p class="sub">The AI modes use these to learn your taste. The more you rate, the better the picks.</p>
+    <div id="quick-rate" class="panel" style="margin-bottom: 18px">
+      <div class="qr-head">
+        <div><h3>Quick rate</h3>
+          <p class="sub" style="margin:0">Well-known titles, one at a time. Rate the ones you've seen, skip the rest.</p></div>
+        <div class="seg" role="radiogroup" aria-label="Quick rate type">
+          <input type="radio" name="qr-media" id="qr-movie" value="movie" checked><label for="qr-movie">Movies</label>
+          <input type="radio" name="qr-media" id="qr-tv" value="tv"><label for="qr-tv">TV shows</label>
+        </div>
+      </div>
+      <div id="qr-card" aria-live="polite"></div>
+      <div class="qr-foot">
+        <button type="button" id="qr-skip" class="small">Haven't seen</button>
+        <button type="button" id="qr-undo" class="small" disabled>Undo</button>
+        <span class="muted" id="qr-count"></span>
+        <span class="muted" style="margin-left:auto">Keys: <kbd>1</kbd>–<kbd>5</kbd> rate, <kbd>Shift</kbd>+<kbd>4</kbd> = 3½, <kbd>S</kbd> skip, <kbd>U</kbd> undo</span>
+      </div>
+    </div>
     <div class="split">
+      <div class="stack">
       <form id="rating-form" class="panel stack">
         <h3>Rate a title</h3>
         <div><label for="rate-media">Type</label>
@@ -272,10 +316,27 @@
         <div><label for="rate-title">Title</label>
           <input type="text" id="rate-title" required placeholder="Inception" autocomplete="off"></div>
         <div><label for="rate-value">Rating</label>
-          <select id="rate-value"><option value="5">★★★★★ 5</option><option value="4">★★★★ 4</option>
-            <option value="3">★★★ 3</option><option value="2">★★ 2</option><option value="1">★ 1</option></select></div>
+          <select id="rate-value"></select></div>
         <button type="submit" class="primary">Save rating</button>
       </form>
+      <div class="panel stack" id="import-panel">
+        <div><h3>Import ratings</h3>
+          <p class="sub" style="margin:0">Letterboxd <span class="muted">(Settings › Data › Export, then ratings.csv)</span>
+            or IMDb <span class="muted">(Your ratings › Export)</span>. You'll see a preview first.</p></div>
+        <div><label for="import-file">CSV file</label>
+          <input type="file" id="import-file" accept=".csv,text/csv"></div>
+        <div id="import-preview" hidden>
+          <p id="import-summary" style="margin:0"></p>
+          <label class="check" style="margin-top:10px"><input type="checkbox" id="import-overwrite"> Replace my ratings where they differ</label>
+          <details><summary class="muted">Show titles</summary><ul id="import-rows" class="list"></ul></details>
+          <div class="row" style="margin-top:12px">
+            <button type="button" id="import-go" class="primary fit">Import</button>
+            <button type="button" id="import-cancel" class="fit">Cancel</button>
+          </div>
+        </div>
+        <p id="import-result" class="muted" style="margin:0" hidden></p>
+      </div>
+      </div>
       <div class="panel">
         <div class="filter" role="group" aria-label="Show">
           <button type="button" data-filter="all" aria-pressed="true">All</button>
@@ -324,6 +385,16 @@ let watchLoading = false;
 const watchTried = new Set();  // keys already asked for, so a title TMDB can't find isn't re-asked on every change
 let ratingEntries = [];   // [title, value, media]
 let ratingFilter = "all";
+let qrQueue = [];         // quick rate cards still to show for qrMedia
+let qrNext = 1;           // next TMDB list page to ask for, or null when there are no more
+let qrMedia = "movie";
+let qrStarted = false;
+let qrLoading = false;
+let qrDone = 0;           // rated in this visit
+let qrLast = null;        // {action: "rate" | "skip", card} for Undo
+let qrSeen = new Set();   // keys shown in this visit, so a later page can't repeat one
+let importText = null;    // the CSV the preview was made from
+let qrError = "";
 const mediaOf = (item) => (item.media === "tv" ? "tv" : "movie");
 const watchKey = (media, title) => `${media}:${title.toLowerCase()}`;
 const findMedia = () => document.querySelector('input[name="media"]:checked').value;
@@ -363,6 +434,7 @@ function showTab() {
   const name = TABS.includes(location.hash.slice(1)) ? location.hash.slice(1) : "discover";
   for (const t of TABS) $("tab-" + t).hidden = t !== name;
   if (name === "watchlist") loadWatchDetails();
+  if (name === "ratings" && !qrStarted) { qrStarted = true; qrFill(); }
   for (const a of document.querySelectorAll("nav a")) {
     if (a.dataset.tab === name) a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
@@ -544,10 +616,49 @@ function renderResult(r) {
   return titleCard(r, { media, url: r.tmdb_url, actions: el("div", { className: "actions" }, add), body });
 }
 
+/* ---------- star helpers (ratings are 0.5-5 in half stars) ---------- */
+const fmtRating = (v) => (Number(v) % 1 ? `${Math.floor(v) || ""}½` : String(Number(v)));
+function starText(v) {
+  const full = Math.floor(v), half = v % 1 ? 1 : 0;
+  return "★".repeat(full) + (half ? "½" : "") + "☆".repeat(5 - full - half);
+}
+function ratingSelect(select) {
+  for (let v = 5; v >= 0.5; v -= 0.5) select.append(el("option", { value: String(v), textContent: `${starText(v)}  ${fmtRating(v)}` }));
+  return select;
+}
+// Five stars; the left half of a star gives x.5, the right half x. Hover shows the value.
+function starPicker(onPick) {
+  const wrap = el("div", { className: "picker", role: "group" });
+  wrap.setAttribute("aria-label", "Your rating");
+  const label = el("span", { className: "plabel" });
+  const stars = [];
+  const paint = (v) => {
+    stars.forEach((s, i) => { s.dataset.fill = v >= i + 1 ? "full" : v >= i + 0.5 ? "half" : "none"; });
+    label.textContent = v ? fmtRating(v) : "";
+  };
+  for (let i = 0; i < 5; i++) {
+    const star = el("span", { className: "pstar", textContent: "★" });
+    for (const v of [i + 0.5, i + 1]) {
+      const b = el("button", { type: "button", className: v % 1 ? "l" : "r", title: fmtRating(v) });
+      b.setAttribute("aria-label", `${v} out of 5`);
+      b.addEventListener("mouseenter", () => paint(v));
+      b.addEventListener("focus", () => paint(v));
+      b.addEventListener("blur", () => paint(0));
+      b.addEventListener("click", () => onPick(v));
+      star.append(b);
+    }
+    stars.push(star); wrap.append(star);
+  }
+  wrap.addEventListener("mouseleave", () => paint(0));
+  wrap.append(label);
+  paint(0);
+  return wrap;
+}
+ratingSelect($("rate-value"));
+
 /* ---------- watchlist ---------- */
 function askRating(actions, item) {
-  const select = el("select");
-  for (const n of [5, 4, 3, 2, 1]) select.append(el("option", { value: String(n), textContent: "★".repeat(n) + ` ${n}` }));
+  const select = ratingSelect(el("select"));
   select.setAttribute("aria-label", `Rating for ${item.title}`);
   const save = el("button", { type: "button", className: "small primary", textContent: "Save rating" });
   const cancel = el("button", { type: "button", className: "small", textContent: "Cancel" });
@@ -619,7 +730,7 @@ function renderRatings() {
   for (const [title, value, media] of shown) {
     const name = el("span", { textContent: title });
     if (media === "tv") name.append(el("span", { className: "badge tv", textContent: "TV" }));
-    const stars = el("span", { className: "stars", textContent: "★".repeat(value) + "☆".repeat(5 - value) });
+    const stars = el("span", { className: "stars", textContent: starText(value) });
     stars.setAttribute("aria-label", `${value} out of 5`);
     const btn = el("button", { type: "button", className: "x", textContent: "×" });
     btn.setAttribute("aria-label", `Remove rating for ${title}`);
@@ -634,6 +745,167 @@ for (const b of document.querySelectorAll(".filter button")) {
     renderRatings();
   });
 }
+
+/* ---------- quick rate ---------- */
+function qrCurrent() { return qrQueue[0] || null; }
+
+async function qrFill() {
+  if (qrLoading || qrNext === null || qrQueue.length >= 4) { qrRender(); return; }
+  qrLoading = true;
+  const media = qrMedia;
+  if (!qrCurrent()) qrRender();
+  try {
+    const data = await api("GET", `/api/rate/queue?media=${media}&page=${qrNext}`);
+    if (media === qrMedia) {  // ignore a reply for the type the user switched away from
+      qrNext = data.next_page;
+      for (const c of data.cards) {
+        const key = watchKey(media, c.title);
+        if (!qrSeen.has(key)) { qrSeen.add(key); qrQueue.push(c); }
+      }
+    }
+  } catch (e) {
+    if (media === qrMedia) { qrNext = null; qrError = e.message; }
+  }
+  qrLoading = false;
+  qrRender();
+  if (qrQueue.length < 4 && qrNext !== null) qrFill();
+}
+
+function qrRender() {
+  const box = $("qr-card"); box.replaceChildren();
+  const c = qrCurrent();
+  $("qr-skip").disabled = !c;
+  $("qr-undo").disabled = !qrLast;
+  $("qr-count").textContent = qrDone ? `${qrDone} rated so far` : "";
+  if (!c) {
+    const text = qrError ? "Couldn't load titles: " + qrError
+      : qrLoading ? "" : qrNext === null ? "You've been through the whole list. Nice work!" : "";
+    if (qrLoading && !qrError) box.append(el("p", { className: "status" }, el("span", { className: "spinner" }), "Loading titles…"));
+    else box.append(el("p", { className: "empty", textContent: text }));
+    return;
+  }
+  const info = el("div", {}, el("h3", {}, safeLink(c.tmdb_url, TMDB_RE, c.title), " ",
+    ...(c.year ? [el("span", { className: "year", textContent: `(${c.year})` })] : [])));
+  if (c.overview) info.append(el("p", { className: "overview", textContent: c.overview }));
+  info.append(starPicker(qrRate));
+  box.append(el("div", { className: "qr-card" }, poster(c), info));
+}
+
+// One request at a time, in order, so a quick Undo can't overtake the rating it undoes.
+let qrChain = Promise.resolve();
+function qrAct(fn) {
+  qrChain = qrChain.then(async () => {
+    try { showError(""); await fn(); await loadState(); }
+    catch (e) { showError(e.message); }
+  });
+}
+
+function qrRate(n) {
+  const c = qrQueue.shift(); if (!c) return;
+  qrLast = { action: "rate", card: c }; qrDone += 1;
+  qrRender(); qrFill();
+  qrAct(() => api("POST", "/api/rate", { title: c.title, rating: n, media: c.media }));
+}
+
+function qrSkip() {
+  const c = qrQueue.shift(); if (!c) return;
+  qrLast = { action: "skip", card: c };
+  qrRender(); qrFill();
+  qrAct(() => api("POST", "/api/rate/skip", { title: c.title, media: c.media }));
+}
+
+function qrUndo() {
+  const last = qrLast; if (!last) return;
+  qrLast = null;
+  if (last.card.media === qrMedia) qrQueue.unshift(last.card);
+  if (last.action === "rate") qrDone = Math.max(0, qrDone - 1);
+  qrRender();
+  const path = last.action === "rate" ? "/api/rate" : "/api/rate/skip";
+  qrAct(() => api("DELETE", path, { title: last.card.title, media: last.card.media }));
+}
+
+$("qr-skip").addEventListener("click", qrSkip);
+$("qr-undo").addEventListener("click", qrUndo);
+for (const r of document.querySelectorAll('input[name="qr-media"]')) {
+  r.addEventListener("change", () => {
+    qrMedia = r.value; qrQueue = []; qrNext = 1; qrSeen = new Set(); qrError = ""; qrLast = null;
+    qrFill();
+  });
+}
+document.addEventListener("keydown", (e) => {
+  if ($("tab-ratings").hidden || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.target.closest && e.target.closest("input, select, textarea, [contenteditable]")) return;
+  const k = e.key.toLowerCase();
+  const digit = /^(Digit|Numpad)([1-5])$/.exec(e.code);  // e.code, so Shift+4 is still "4"
+  if (digit && qrCurrent()) { e.preventDefault(); qrRate(Number(digit[2]) - (e.shiftKey ? 0.5 : 0)); }
+  else if (k === "s" && qrCurrent()) { e.preventDefault(); qrSkip(); }
+  else if (k === "u" && qrLast) { e.preventDefault(); qrUndo(); }
+});
+
+/* ---------- import ---------- */
+function importReset() {
+  importText = null;
+  $("import-preview").hidden = true;
+  $("import-file").value = "";
+}
+$("import-file").addEventListener("change", async () => {
+  const file = $("import-file").files[0];
+  $("import-result").hidden = true;
+  if (!file) { importReset(); return; }
+  try {
+    showError("");
+    if (file.size > 8 * 1024 * 1024) throw new Error("That file is too large (8 MB at most).");
+    const text = await file.text();
+    const data = await api("POST", "/api/import/preview", { csv: text });
+    importText = text;
+    const source = data.source === "imdb" ? "IMDb" : "Letterboxd";
+    const tv = data.rows.filter((r) => r.media === "tv").length;
+    const have = data.rows.filter((r) => r.current !== null);
+    const differ = have.filter((r) => r.current !== r.rating).length;
+    const parts = [`${source} export: ${data.rows.length} rated title${data.rows.length === 1 ? "" : "s"}`
+      + (tv ? ` (${data.rows.length - tv} movies, ${tv} TV shows)` : "") + "."];
+    if (have.length) parts.push(`${have.length} you've already rated` + (differ ? `, ${differ} with a different rating.` : "."));
+    if (data.skipped) parts.push(`${data.skipped} row${data.skipped === 1 ? "" : "s"} skipped (unrated, episodes, shorts).`);
+    parts.push("Ratings are converted to 1–5 stars, halves rounded up.");
+    $("import-summary").textContent = parts.join(" ");
+    const ul = $("import-rows"); ul.replaceChildren();
+    for (const r of data.rows.slice(0, 500)) {
+      const name = el("span", { textContent: r.title + (r.year ? ` (${r.year})` : "") });
+      if (r.media === "tv") name.append(el("span", { className: "badge tv", textContent: "TV" }));
+      const now = r.current !== null && r.current !== r.rating ? ` (now ${fmtRating(r.current)})` : "";
+      const right = el("span", { className: "muted", textContent: `${r.original} → ` },
+        el("span", { className: "stars", textContent: starText(r.rating) }), now);
+      ul.append(el("li", {}, name, right));
+    }
+    if (data.rows.length > 500) ul.append(el("li", { className: "muted", textContent: `…and ${data.rows.length - 500} more` }));
+    $("import-go").textContent = `Import ${data.rows.length} rating${data.rows.length === 1 ? "" : "s"}`;
+    $("import-go").disabled = data.rows.length === 0;
+    $("import-overwrite").checked = false;
+    $("import-overwrite").parentElement.style.display = differ ? "" : "none";
+    $("import-preview").hidden = false;
+  } catch (e) {
+    importReset();
+    showError(e.message);
+  }
+});
+$("import-cancel").addEventListener("click", importReset);
+$("import-go").addEventListener("click", () => act(async () => {
+  if (!importText) return;
+  $("import-go").disabled = true;
+  try {
+    const res = await api("POST", "/api/import", { csv: importText, overwrite: $("import-overwrite").checked });
+    const added = res.movie.added + res.tv.added, updated = res.movie.updated + res.tv.updated;
+    const kept = res.movie.kept + res.tv.kept;
+    $("import-result").textContent = `Imported: ${added} added` + (updated ? `, ${updated} updated` : "")
+      + (kept ? `, ${kept} kept as they were` : "") + ".";
+    $("import-result").hidden = false;
+    importReset();
+    // The quick rate list should no longer offer what was just imported.
+    qrQueue = []; qrNext = 1; qrSeen = new Set(); qrLast = null; if (qrStarted) qrFill();
+  } finally {
+    $("import-go").disabled = false;
+  }
+}));
 
 /* ---------- forms ---------- */
 $("country-form").addEventListener("submit", (e) => {

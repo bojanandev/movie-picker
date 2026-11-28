@@ -24,11 +24,11 @@ SIMILAR_TEMPLATE = """Recommend {count} {noun} similar to "{title}" (similar in 
 NOUNS = {"movie": "movies", "tv": "TV shows"}
 
 
-def ratings_block(ratings: dict[str, int], media: str = "movie",
-                  other_ratings: dict[str, int] | None = None) -> str:
+def ratings_block(ratings: dict[str, float], media: str = "movie",
+                  other_ratings: dict[str, float] | None = None) -> str:
     """The user's ratings of this media type, plus the other type's ratings for taste."""
     other = "tv" if media == "movie" else "movie"
-    text = (f"The user's {NOUNS[media]} ratings (1 = disliked, 5 = loved):\n"
+    text = (f"The user's {NOUNS[media]} ratings (out of 5 in half stars; 0.5 = hated, 5 = loved):\n"
             + format_ratings(ratings))
     if other_ratings:
         text += (f"\n\nTheir {NOUNS[other]} ratings, as a hint to their taste:\n"
@@ -36,7 +36,7 @@ def ratings_block(ratings: dict[str, int], media: str = "movie",
     return text
 
 
-def format_ratings(ratings: dict[str, int]) -> str:
+def format_ratings(ratings: dict[str, float]) -> str:
     if not ratings:
         return "(none yet)"
     return "\n".join(f"- {t}: {r}/5" for t, r in sorted(ratings.items(), key=lambda kv: -kv[1]))
