@@ -2,7 +2,7 @@
 import argparse
 import sys
 
-from . import config, pipeline, recommender, store
+from . import config, importer, pipeline, recommender, store
 
 
 MAX_COUNT = 10
@@ -41,6 +41,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     rs = sub.add_parser("ratings", help="list your ratings")
     _tv_flag(rs, "list your TV show ratings")
+
+    q = sub.add_parser("quickrate", help="rate well-known titles one after another (TMDB, no Claude)")
+    _tv_flag(q, "rate TV shows")
+
+    im = sub.add_parser("import", help="import ratings from a Letterboxd or IMDb CSV export")
+    im.add_argument("file", help="Letterboxd ratings.csv or the IMDb ratings export")
+    im.add_argument("--overwrite", action="store_true",
+                    help="replace ratings you already have (default: keep them)")
+    im.add_argument("--dry-run", action="store_true", help="show what would be imported, save nothing")
 
     s = sub.add_parser("services", help="manage streaming subscriptions")
     s.add_argument("action", choices=["add", "remove", "list"])
@@ -161,6 +170,63 @@ def _watchlist(args) -> int:
     return 0
 
 
+def _quickrate(media: str) -> int:
+    print("Rate 1-5, Enter or s = haven't seen, q = quit.")
+    rated, page = 0, 1
+    while page is not None:
+        exclude = [*store.get_ratings(media), *store.get_skips(media),
+                   *(w["title"] for w in store.get_watchlist(media))]
+        cards, page = pipeline.rate_queue(exclude, page, media=media)
+        for movie, _info in cards:
+            year = f" ({movie.year})" if movie.year else ""
+            while True:
+                try:
+                    answer = input(f"{movie.title}{year}: ").strip().lower()
+                except EOFError:
+                    answer = "q"
+                if answer in ("1", "2", "3", "4", "5"):
+                    store.set_rating(movie.title, int(answer), media)
+                    rated += 1
+                elif answer in ("", "s"):
+                    store.add_skip(movie.title, media)
+                elif answer != "q":
+                    print("  Type 1-5, s or q.")
+                    continue
+                break
+            if answer == "q":
+                page = None
+                break
+    print(f"Rated {rated} title(s).")
+    return 0
+
+
+def _import(args) -> int:
+    try:
+        with open(args.file, encoding="utf-8-sig", newline="") as f:
+            parsed = importer.parse(f.read())
+    except OSError as e:
+        print(f"Error: cannot read {args.file} ({e.strerror})", file=sys.stderr)
+        return 2
+    except UnicodeDecodeError:
+        print(f"Error: {args.file} is not a UTF-8 text file", file=sys.stderr)
+        return 2
+    name = "Letterboxd" if parsed.source == "letterboxd" else "IMDb"
+    print(f"{name} export: {len(parsed.rows)} rated title(s), {parsed.skipped} row(s) skipped.")
+    for media in ("movie", "tv"):
+        rows = [(r.title, r.rating) for r in parsed.rows if r.media == media]
+        if not rows:
+            continue
+        label = "TV shows" if media == "tv" else "Movies"
+        if args.dry_run:
+            have = {t.lower() for t in store.get_ratings(media)}
+            new = sum(1 for t, _ in rows if t.lower() not in have)
+            print(f"{label}: {new} new, {len(rows) - new} already rated (dry run, nothing saved)")
+        else:
+            c = store.import_ratings(rows, media, args.overwrite)
+            print(f"{label}: {c['added']} added, {c['updated']} updated, {c['kept']} kept")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     config.load_env()
     args = build_parser().parse_args(argv)
@@ -176,6 +242,10 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"No ratings yet. Try: movie-pick {hint}")
             for title, val in sorted(ratings.items(), key=lambda kv: -kv[1]):
                 print(f"{val}/5  {title}")
+        elif args.cmd == "quickrate":
+            return _quickrate(media)
+        elif args.cmd == "import":
+            return _import(args)
         elif args.cmd == "services":
             if args.action == "list":
                 services = store.get_services()

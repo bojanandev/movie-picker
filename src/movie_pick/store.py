@@ -50,7 +50,13 @@ CREATE TABLE IF NOT EXISTS services (
     name TEXT NOT NULL UNIQUE COLLATE NOCASE
 );
 CREATE TABLE IF NOT EXISTS config (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS rate_skips (
+    media TEXT NOT NULL CHECK (media IN ('movie', 'tv')),
+    title TEXT NOT NULL,
+    PRIMARY KEY (media, title)
+);
 """
+_schema_checked: set[str] = set()  # databases already brought up to date in this process
 
 
 def _default_data_dir() -> Path:
@@ -96,6 +102,9 @@ def _db():
         _create_db(path)
     conn = _connect(path)
     try:
+        if str(path) not in _schema_checked:  # adds tables that are newer than the database
+            conn.executescript(SCHEMA)
+            _schema_checked.add(str(path))
         with conn:
             yield conn
     finally:
@@ -202,6 +211,60 @@ def remove_rating(title: str, media: str = "movie") -> bool:
 
 
 # --- streaming services (names compared ignoring case, original order kept) ---
+def import_ratings(rows: list[tuple[str, int]], media: str = "movie",
+                   overwrite: bool = False) -> dict[str, int]:
+    """Save many ratings in one transaction. A title that is already rated (ignoring case)
+    keeps its rating unless overwrite=True. Returns counts: added, updated, kept."""
+    _check_media(media)
+    for title, rating in rows:
+        if not 1 <= rating <= 5 or not title.strip():
+            raise ValueError(f"invalid rating row: {title!r} = {rating!r}")
+    counts = {"added": 0, "updated": 0, "kept": 0}
+    with _db() as conn:
+        existing = {r["title"].lower(): (r["title"], r["rating"]) for r in conn.execute(
+            "SELECT title, rating FROM ratings WHERE media = ?", (media,))}
+        for title, rating in rows:
+            title = title.strip()
+            old = existing.get(title.lower())
+            if old is None:
+                conn.execute("INSERT INTO ratings VALUES (?, ?, ?)", (media, title, rating))
+                counts["added"] += 1
+            elif overwrite and old[1] != rating:
+                conn.execute("UPDATE ratings SET rating = ? WHERE media = ? AND title = ?",
+                             (rating, media, old[0]))
+                counts["updated"] += 1
+            else:
+                counts["kept"] += 1
+            existing[title.lower()] = (old[0] if old else title,
+                                       rating if old is None or overwrite else old[1])
+    return counts
+
+
+def get_skips(media: str = "movie") -> list[str]:
+    """Titles marked "haven't seen" on the quick rate screen."""
+    _check_media(media)
+    with _db() as conn:
+        rows = conn.execute("SELECT title FROM rate_skips WHERE media = ? ORDER BY rowid",
+                            (media,)).fetchall()
+    return [r["title"] for r in rows]
+
+
+def add_skip(title: str, media: str = "movie") -> None:
+    if not title.strip():
+        raise ValueError("title is required")
+    _check_media(media)
+    with _db() as conn:
+        conn.execute("INSERT OR IGNORE INTO rate_skips VALUES (?, ?)", (media, title.strip()))
+
+
+def remove_skip(title: str, media: str = "movie") -> bool:
+    _check_media(media)
+    with _db() as conn:
+        cur = conn.execute("DELETE FROM rate_skips WHERE media = ? AND title = ?",
+                           (media, title.strip()))
+    return cur.rowcount > 0
+
+
 def get_services() -> list[str]:
     with _db() as conn:
         return [r["name"] for r in conn.execute("SELECT name FROM services ORDER BY id")]

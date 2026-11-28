@@ -262,3 +262,31 @@ def lookup(title, country, tmdb_client=None, omdb_client=None, media="movie"):
             notes.append(f"Scores unavailable: {e}")
     return (Result(recommender.Pick(movie.title, movie.year or 0, ""), movie, providers, scores,
                    info), notes)
+
+
+RATE_PAGES_PER_CALL = 5  # TMDB list pages tried per request before giving up
+
+
+def rate_queue(exclude, page=1, want=10, tmdb_client=None, media="movie"):
+    """Well-known titles to rate on the quick rate screen, skipping `exclude` (rated,
+    "haven't seen" and watchlisted titles; compared ignoring case and punctuation).
+    Return (list of (Movie, Info), next page to ask for, or None when TMDB has no more)."""
+    check_media(media)
+    if not isinstance(page, int) or not 1 <= page <= 500:  # TMDB's own page limit
+        raise ValueError("page must be a whole number from 1 to 500")
+    tmdb = tmdb_client or TmdbClient(media=media)
+    skip = {normalize(t) for t in exclude}
+    out = []
+    for _ in range(RATE_PAGES_PER_CALL):
+        batch = tmdb.well_known(page)
+        page += 1
+        for movie, info in batch:
+            key = normalize(movie.title)
+            if key and key not in skip:
+                skip.add(key)
+                out.append((movie, info))
+        if not batch or page > 500:
+            return out, None
+        if len(out) >= want:
+            break
+    return out, page
