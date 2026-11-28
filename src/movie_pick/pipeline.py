@@ -7,6 +7,7 @@ from .omdb import OmdbClient, OmdbError, Scores
 from .tmdb import Info, Movie, TmdbClient, TmdbError, check_media, normalize
 
 OVER_GENERATE = 3  # ask Claude for count * 3 candidates, since filtering removes some
+FOR_YOU_OVER_GENERATE = 4
 
 
 class PipelineError(Exception):
@@ -99,14 +100,17 @@ def _omdb(omdb_client, required: bool):
 
 
 def _collect(entries, tmdb, omdb, services, country, any_service, count, min_imdb, min_rt,
-             exclude=()):
+             exclude=(), rated=()):
     """Filter (pick, movie-or-None) entries; a None movie is verified on TMDB first.
 
-    `exclude` holds titles to leave out (the watchlist).
+    `exclude` holds titles to leave out (the watchlist); `rated` the user's rated titles,
+    matched on TMDB's title so a model's different spelling still counts as seen.
     """
     wants_scores = min_imdb is not None or min_rt is not None
     excluded = {normalize(t) for t in exclude}
+    seen_titles = {normalize(t) for t in rated}
     results, unverified, off_service, low_score, on_list = [], 0, 0, 0, 0
+    already_rated = 0
     notes, seen, kept = [], set(), {}
     for pick, movie in entries:
         if movie is None:
@@ -120,6 +124,9 @@ def _collect(entries, tmdb, omdb, services, country, any_service, count, min_imd
                 first.sources = first.sources + [s for s in pick.sources if s not in first.sources]
             continue
         seen.add(movie.id)
+        if normalize(movie.title) in seen_titles or normalize(pick.title) in seen_titles:
+            already_rated += 1
+            continue
         if normalize(movie.title) in excluded:
             on_list += 1
             continue
@@ -148,6 +155,8 @@ def _collect(entries, tmdb, omdb, services, country, any_service, count, min_imd
         notes.append(f"{unverified} suggestion(s) not found on TMDB and skipped.")
     if off_service:
         notes.append(f"{off_service} verified title(s) not on your services and skipped.")
+    if already_rated:
+        notes.append(f"{already_rated} title(s) you already rated skipped.")
     if on_list:
         notes.append(f"{on_list} title(s) already on your watchlist skipped.")
     if low_score:
@@ -174,12 +183,18 @@ def run(kind, text, ratings, services, country, any_service=False, count=5,
     omdb = _omdb(omdb_client, min_imdb is not None or min_rt is not None)
     tmdb = tmdb_client or TmdbClient(media=media)
     tmdb.check()  # fail on bad TMDB credentials before the paid Claude call
-    ask = recommender.suggest if kind == "suggest" else recommender.similar
     ai_notes = []
-    candidates = ask(text, ratings, count=count * OVER_GENERATE, client=claude_client,
-                     media=media, other_ratings=other_ratings, ai=ai, notes=ai_notes)
+    options = dict(client=claude_client, media=media, other_ratings=other_ratings, ai=ai,
+                   notes=ai_notes)
+    if kind == "for_you":
+        # The prompt shows only the best and worst rated titles of a long list, so more
+        # picks hit something already rated: ask for a few more.
+        candidates = recommender.for_you(ratings, count=count * FOR_YOU_OVER_GENERATE, **options)
+    else:
+        ask = recommender.suggest if kind == "suggest" else recommender.similar
+        candidates = ask(text, ratings, count=count * OVER_GENERATE, **options)
     results, notes = _collect([(p, None) for p in candidates], tmdb, omdb, services, country,
-                              any_service, count, min_imdb, min_rt, exclude)
+                              any_service, count, min_imdb, min_rt, exclude, rated=ratings)
     return results, ai_notes + notes
 
 

@@ -173,6 +173,7 @@
   .pstar button { position: absolute; top: 0; bottom: 0; width: 50%; padding: 0; border: 0; border-radius: 0;
                   background: transparent; cursor: pointer; }
   .pstar button.l { left: 0; } .pstar button.r { right: 0; }
+  .picker.small { margin-top: 0; } .picker.small .pstar { font-size: 1.6rem; }
   .plabel { margin-left: 12px; color: var(--muted); min-width: 3em; font-variant-numeric: tabular-nums; }
   .qr-foot { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
   .qr-foot .muted { font-size: .85rem; }
@@ -233,6 +234,7 @@
         <div style="flex:1 1 220px">
           <label for="kind">Mode</label>
           <select id="kind">
+            <option value="for_you" selected>✨ For you: from your ratings (AI)</option>
             <option value="similar">Similar to a title (TMDB)</option>
             <option value="suggest">By mood or request (AI)</option>
             <option value="similar_claude">Similar to a title (AI)</option>
@@ -246,7 +248,7 @@
             <option value="gemini">Gemini</option>
           </select>
         </div>
-        <div class="grow">
+        <div class="grow" id="text-wrap">
           <label for="text" id="text-label">Which movie?</label>
           <input type="text" id="text" required maxlength="300" placeholder="Parasite">
         </div>
@@ -521,13 +523,19 @@ async function loadState() {
 /* ---------- discover form ---------- */
 function updateFindForm() {
   const mood = $("kind").value === "suggest";
+  const forYou = $("kind").value === "for_you";
   const tv = findMedia() === "tv";
   $("text-label").textContent = mood ? "What are you in the mood for?" : (tv ? "Which show?" : "Which movie?");
   $("text").placeholder = mood ? "tense but not gory" : (tv ? "Severance" : "Parasite");
-  $("go").textContent = tv ? "Find shows" : "Find movies";
+  // "For you" needs no input: the picks come from your ratings alone.
+  $("text-wrap").hidden = forYou;
+  $("text").required = !forYou;
+  $("go").textContent = forYou ? (tv ? "Pick shows for me" : "Pick movies for me")
+                               : (tv ? "Find shows" : "Find movies");
   $("ai-wrap").hidden = $("kind").value === "similar";
 }
 $("kind").addEventListener("change", updateFindForm);
+updateFindForm();
 for (const r of document.querySelectorAll('input[name="media"]')) r.addEventListener("change", updateFindForm);
 $("lookup-media").addEventListener("change", () => {
   $("lookup-title").placeholder = $("lookup-media").value === "tv" ? "The Bear" : "Heat";
@@ -662,8 +670,10 @@ function ratingSelect(select) {
   return select;
 }
 // Five stars; the left half of a star gives x.5, the right half x. Hover shows the value.
-function starPicker(onPick) {
-  const wrap = el("div", { className: "picker", role: "group" });
+// sticky: the clicked value stays shown (pick, then confirm elsewhere) instead of resetting.
+function starPicker(onPick, sticky = false) {
+  const wrap = el("div", { className: sticky ? "picker small" : "picker", role: "group" });
+  let chosen = 0;
   wrap.setAttribute("aria-label", "Your rating");
   const label = el("span", { className: "plabel" });
   const stars = [];
@@ -678,13 +688,16 @@ function starPicker(onPick) {
       b.setAttribute("aria-label", `${v} out of 5`);
       b.addEventListener("mouseenter", () => paint(v));
       b.addEventListener("focus", () => paint(v));
-      b.addEventListener("blur", () => paint(0));
-      b.addEventListener("click", () => onPick(v));
+      b.addEventListener("blur", () => paint(chosen));
+      b.addEventListener("click", () => {
+        if (sticky) { chosen = v; paint(v); }
+        onPick(v);
+      });
       star.append(b);
     }
     stars.push(star); wrap.append(star);
   }
-  wrap.addEventListener("mouseleave", () => paint(0));
+  wrap.addEventListener("mouseleave", () => paint(chosen));
   wrap.append(label);
   paint(0);
   return wrap;
@@ -692,16 +705,22 @@ function starPicker(onPick) {
 ratingSelect($("rate-value"));
 
 /* ---------- watchlist ---------- */
+// Marking watched always rates it: Save stays disabled until a star value is picked.
 function askRating(actions, item) {
-  const select = ratingSelect(el("select"));
-  select.setAttribute("aria-label", `Rating for ${item.title}`);
-  const save = el("button", { type: "button", className: "small primary", textContent: "Save rating" });
+  let rating = null;
+  const save = el("button", { type: "button", className: "small primary", textContent: "Save as watched", disabled: true });
+  const picker = starPicker((v) => { rating = v; save.disabled = false; }, true);
+  picker.setAttribute("aria-label", `Your rating for ${item.title}`);
   const cancel = el("button", { type: "button", className: "small", textContent: "Cancel" });
-  save.addEventListener("click", () => act(() =>
-    api("POST", "/api/watchlist/watched",
-        { title: item.title, rating: select.value, media: mediaOf(item) })));
+  save.addEventListener("click", () => {
+    if (rating === null) return;
+    save.disabled = true;
+    act(() => api("POST", "/api/watchlist/watched",
+                  { title: item.title, rating, media: mediaOf(item) }))
+      .then(() => { save.disabled = false; });  // still on screen only if it failed
+  });
   cancel.addEventListener("click", renderWatchlist);
-  actions.replaceChildren(el("span", { className: "muted", textContent: "Your rating:" }), select, save, cancel);
+  actions.replaceChildren(el("span", { className: "muted", textContent: "Rate it to mark watched:" }), picker, save, cancel);
 }
 
 function renderWatchlist() {
@@ -986,7 +1005,9 @@ $("suggest-form").addEventListener("submit", async (e) => {
   status.hidden = false;
   const usesClaude = $("kind").value !== "similar";
   status.replaceChildren(el("span", { className: "spinner" }),
-    usesClaude ? "Asking the AI model and checking TMDB. This can take up to 30 seconds…"
+    usesClaude ? ($("kind").value === "for_you"
+                  ? "Reading your ratings, asking the AI model and checking TMDB. This can take up to 30 seconds…"
+                  : "Asking the AI model and checking TMDB. This can take up to 30 seconds…")
                : "Checking TMDB and your services…");
   try {
     const data = await api("POST", "/api/suggest", {

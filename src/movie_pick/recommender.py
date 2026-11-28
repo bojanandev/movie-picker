@@ -278,6 +278,20 @@ def suggest(request: str, ratings: dict[str, int], count: int = 5, client=None,
     return _ask(prompt, set(ratings), client, ai, notes)
 
 
+def for_you(ratings: dict[str, int], count: int = 5, client=None, media: str = "movie",
+            other_ratings: dict[str, int] | None = None, ai: str | None = None,
+            notes: list[str] | None = None) -> list[Pick]:
+    """No request: ask for titles that fit the user's taste, judged from their ratings."""
+    if not ratings and not other_ratings:
+        raise RecommenderError("Rate a few titles first (Ratings tab or `movie-pick rate`); "
+                               "'For you' picks come only from your ratings.")
+    prompt = prompts.FOR_YOU_TEMPLATE.format(
+        count=count, noun=prompts.NOUNS[media],
+        ratings=prompts.ratings_block(ratings, media, other_ratings),
+    )
+    return _ask(prompt, set(ratings), client, ai, notes)
+
+
 def similar(title: str, ratings: dict[str, int], count: int = 5, client=None,
             media: str = "movie", other_ratings: dict[str, int] | None = None,
             ai: str | None = None, notes: list[str] | None = None) -> list[Pick]:
