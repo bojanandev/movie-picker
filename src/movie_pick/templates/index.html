@@ -289,7 +289,7 @@
     <div class="wl-head">
       <div>
         <h2 id="watch-h">Watchlist</h2>
-        <p class="sub" style="margin:0">Where everything streams, with posters, cast and scores. Refreshed every few hours.</p>
+        <p class="sub" style="margin:0">Where everything streams, with posters, cast and scores, highest IMDb rating first. Refreshed every few hours.</p>
       </div>
       <button type="button" id="watch-check" class="small">↻ Refresh</button>
     </div>
@@ -729,7 +729,16 @@ function renderWatchlist() {
     box.append(el("p", { className: "empty", textContent: "Nothing saved yet. Use “+ Watchlist” on any suggestion." }));
     return;
   }
-  for (const item of watchItems) {
+  // Highest IMDb rating first; titles without a score (or still loading) keep their order at the end.
+  const imdbOf = (item) => {
+    const info = availability[watchKey(mediaOf(item), item.title)];
+    return info && typeof info.imdb === "number" ? info.imdb : null;
+  };
+  const sorted = [...watchItems].sort((a, b) => {
+    const x = imdbOf(a), y = imdbOf(b);
+    return (x === null) - (y === null) || (y ?? 0) - (x ?? 0);
+  });
+  for (const item of sorted) {
     const media = mediaOf(item);
     const info = availability[watchKey(media, item.title)];
     const url = info ? info.tmdb_url

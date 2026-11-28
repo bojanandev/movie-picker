@@ -263,7 +263,18 @@ def watchlist_status(items, country, tmdb_client=None, omdb_client=None):
                 omdb = None
         pairs.append((item, Result(recommender.Pick(movie.title, movie.year or 0, ""),
                                    movie, providers, scores, info)))
-    return pairs, notes
+    return by_imdb(pairs), notes
+
+
+def by_imdb(pairs):
+    """(item, Result) pairs sorted by IMDb rating, highest first; unscored last.
+
+    The sort is stable, so equal or missing scores keep the watchlist's order.
+    """
+    def key(pair):
+        imdb = pair[1].scores.imdb if pair[1].scores else None
+        return (imdb is None, -(imdb or 0))
+    return sorted(pairs, key=key)
 
 
 def lookup(title, country, tmdb_client=None, omdb_client=None, media="movie"):
