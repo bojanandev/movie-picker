@@ -1,25 +1,108 @@
-"""Local JSON storage for ratings, watchlist, streaming services and country.
+"""Local SQLite storage for ratings, watchlist, streaming services and country.
 
-Movies and TV shows: ratings live in one file per media type (ratings.json for movies,
-tv_ratings.json for shows), and a watchlist item for a show carries "media": "tv"
-(no key means a movie, so files from before TV support still load).
+The database (`movie-picker.db`) lives in a per-user data folder outside the repo:
+`%APPDATA%\\movie-picker` on Windows, `$XDG_DATA_HOME/movie-picker` (default
+`~/.local/share/movie-picker`) elsewhere. Set `MOVIE_PICK_DATA` to use another folder.
+
+One-time migration: when the database does not exist yet, the old JSON files
+(ratings.json, tv_ratings.json, watchlist.json, services.json, config.json) are read
+from `json_dir()`, copied to `<data folder>/json-backup/`, and imported in one go.
+The database is built in a temporary file and only moved into place once the import
+succeeded, so a broken JSON file leaves nothing half-migrated. The JSON files are
+never modified or deleted.
+
+Movies and TV shows: every rating and watchlist row has a `media` column ("movie" or
+"tv"). The public functions return the same shapes as the old JSON store.
 """
 import json
 import os
+import shutil
+import sqlite3
+import sys
+from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 
 from .config import app_dir
 
+DB_NAME = "movie-picker.db"
+MEDIA = ("movie", "tv")
+JSON_FILES = ("ratings.json", "tv_ratings.json", "watchlist.json", "services.json",
+              "config.json")
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS ratings (
+    media  TEXT NOT NULL CHECK (media IN ('movie', 'tv')),
+    title  TEXT NOT NULL,
+    rating INTEGER NOT NULL CHECK (rating BETWEEN 1 AND 5),
+    PRIMARY KEY (media, title)
+);
+CREATE TABLE IF NOT EXISTS watchlist (
+    id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    media   TEXT NOT NULL CHECK (media IN ('movie', 'tv')),
+    title   TEXT NOT NULL,
+    year    INTEGER,
+    tmdb_id INTEGER
+);
+CREATE TABLE IF NOT EXISTS services (
+    id   INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE
+);
+CREATE TABLE IF NOT EXISTS config (key TEXT PRIMARY KEY, value TEXT);
+"""
+
+
+def _default_data_dir() -> Path:
+    if sys.platform == "win32" and os.environ.get("APPDATA"):
+        return Path(os.environ["APPDATA"]) / "movie-picker"
+    base = os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share"
+    return Path(base) / "movie-picker"
+
 
 def data_dir() -> Path:
     override = os.environ.get("MOVIE_PICK_DATA")
-    path = Path(override) if override else app_dir() / "data"
+    path = Path(override) if override else _default_data_dir()
     path.mkdir(parents=True, exist_ok=True)
     return path
 
 
-def _load(name: str, default):
-    f = data_dir() / name
+def db_path() -> Path:
+    return data_dir() / DB_NAME
+
+
+def json_dir() -> Path:
+    """Where the old JSON files are read from for the one-time migration.
+
+    `MOVIE_PICK_JSON_DIR` if set; else the `MOVIE_PICK_DATA` folder itself if that is set
+    (so tests never see real data); else the old `data/` folder next to the app.
+    """
+    override = os.environ.get("MOVIE_PICK_JSON_DIR") or os.environ.get("MOVIE_PICK_DATA")
+    return Path(override) if override else app_dir() / "data"
+
+
+# --- connection and migration ---
+def _connect(path: Path) -> sqlite3.Connection:
+    conn = sqlite3.connect(path, timeout=10)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+@contextmanager
+def _db():
+    """A connection for one operation: commits on success, rolls back on error, closes."""
+    path = db_path()
+    if not path.exists():
+        _create_db(path)
+    conn = _connect(path)
+    try:
+        with conn:
+            yield conn
+    finally:
+        conn.close()
+
+
+def _read_json(f: Path, default):
     if not f.exists():
         return default
     try:
@@ -28,23 +111,74 @@ def _load(name: str, default):
         raise ValueError(f"{f} is not valid JSON ({e.msg}). Fix or delete the file.") from e
 
 
-def _save(name: str, value) -> None:
-    (data_dir() / name).write_text(json.dumps(value, indent=2), encoding="utf-8")
+def _create_db(path: Path) -> None:
+    src = json_dir()
+    data = {name: _read_json(src / name, None) for name in JSON_FILES}  # validates first
+    found = [name for name, value in data.items() if value is not None]
 
-
-# --- ratings: {title: rating}, one file per media type ---
-RATING_FILES = {"movie": "ratings.json", "tv": "tv_ratings.json"}
-
-
-def _rating_file(media: str) -> str:
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.unlink(missing_ok=True)
+    conn = _connect(tmp)
     try:
-        return RATING_FILES[media]
-    except KeyError:
-        raise ValueError(f"media must be 'movie' or 'tv' (got '{media}')") from None
+        with conn:
+            conn.executescript(SCHEMA)
+            _import(conn, data)
+            conn.execute("INSERT INTO meta VALUES ('schema_version', '1')")
+            if found:
+                conn.execute("INSERT INTO meta VALUES ('migrated_from', ?)", (str(src),))
+                conn.execute("INSERT INTO meta VALUES ('migrated_at', ?)",
+                             (datetime.now(timezone.utc).isoformat(timespec="seconds"),))
+    finally:
+        conn.close()
+
+    if found and src.resolve() != path.parent.resolve():
+        backup = path.parent / "json-backup"
+        backup.mkdir(exist_ok=True)
+        for name in found:
+            shutil.copy2(src / name, backup / name)
+    try:
+        tmp.replace(path)
+    except OSError:  # another process created it first
+        tmp.unlink(missing_ok=True)
+        if not path.exists():
+            raise
+
+
+def _import(conn: sqlite3.Connection, data: dict) -> None:
+    for media, name in (("movie", "ratings.json"), ("tv", "tv_ratings.json")):
+        for title, rating in (data[name] or {}).items():
+            conn.execute("INSERT OR REPLACE INTO ratings VALUES (?, ?, ?)",
+                         (media, title, int(rating)))
+    for item in data["watchlist.json"] or []:
+        conn.execute("INSERT INTO watchlist (media, title, year, tmdb_id) VALUES (?, ?, ?, ?)",
+                     (item_media(item), item["title"], item.get("year"), item.get("tmdb_id")))
+    for name in data["services.json"] or []:
+        conn.execute("INSERT OR IGNORE INTO services (name) VALUES (?)", (name,))
+    for key, value in (data["config.json"] or {}).items():
+        conn.execute("INSERT OR REPLACE INTO config VALUES (?, ?)", (key, json.dumps(value)))
+
+
+def migration_info() -> dict:
+    """Where the database is and, if JSON was imported, where from and when."""
+    with _db() as conn:
+        meta = dict(conn.execute("SELECT key, value FROM meta").fetchall())
+    return {"db": str(db_path()), "migrated_from": meta.get("migrated_from"),
+            "migrated_at": meta.get("migrated_at")}
+
+
+# --- ratings: {title: rating}, per media type ---
+def _check_media(media: str) -> str:
+    if media not in MEDIA:
+        raise ValueError(f"media must be 'movie' or 'tv' (got '{media}')")
+    return media
 
 
 def get_ratings(media: str = "movie") -> dict[str, int]:
-    return _load(_rating_file(media), {})
+    _check_media(media)
+    with _db() as conn:
+        rows = conn.execute("SELECT title, rating FROM ratings WHERE media = ? ORDER BY rowid",
+                            (media,)).fetchall()
+    return {r["title"]: r["rating"] for r in rows}
 
 
 def set_rating(title: str, rating: int, media: str = "movie") -> None:
@@ -52,48 +186,61 @@ def set_rating(title: str, rating: int, media: str = "movie") -> None:
         raise ValueError("rating must be between 1 and 5")
     if not title.strip():
         raise ValueError("title is required")
-    ratings = get_ratings(media)
-    ratings[title.strip()] = rating
-    _save(_rating_file(media), ratings)
+    _check_media(media)
+    with _db() as conn:
+        conn.execute("INSERT INTO ratings VALUES (?, ?, ?) "
+                     "ON CONFLICT (media, title) DO UPDATE SET rating = excluded.rating",
+                     (media, title.strip(), rating))
 
 
 def remove_rating(title: str, media: str = "movie") -> bool:
-    ratings = get_ratings(media)
-    if ratings.pop(title.strip(), None) is None:
-        return False
-    _save(_rating_file(media), ratings)
-    return True
+    _check_media(media)
+    with _db() as conn:
+        cur = conn.execute("DELETE FROM ratings WHERE media = ? AND title = ?",
+                           (media, title.strip()))
+    return cur.rowcount > 0
 
 
-# --- streaming services ---
+# --- streaming services (names compared ignoring case, original order kept) ---
 def get_services() -> list[str]:
-    return _load("services.json", [])
+    with _db() as conn:
+        return [r["name"] for r in conn.execute("SELECT name FROM services ORDER BY id")]
 
 
 def add_service(name: str) -> None:
-    services = get_services()
-    if name.strip().lower() not in (s.lower() for s in services):
-        services.append(name.strip())
-        _save("services.json", services)
+    with _db() as conn:
+        conn.execute("INSERT OR IGNORE INTO services (name) VALUES (?)", (name.strip(),))
 
 
 def remove_service(name: str) -> bool:
-    services = get_services()
-    kept = [s for s in services if s.lower() != name.strip().lower()]
-    if len(kept) == len(services):
-        return False
-    _save("services.json", kept)
-    return True
+    with _db() as conn:
+        cur = conn.execute("DELETE FROM services WHERE name = ?", (name.strip(),))
+    return cur.rowcount > 0
 
 
 # --- watchlist: [{"title": str, "year": int | None, "tmdb_id"?: int, "media"?: "tv"}] ---
+def _item(row: sqlite3.Row) -> dict:
+    item = {"title": row["title"], "year": row["year"]}
+    if row["tmdb_id"] is not None:
+        item["tmdb_id"] = row["tmdb_id"]
+    if row["media"] == "tv":
+        item["media"] = "tv"
+    return item
+
+
+def _rows(conn, media: str | None = None) -> list[sqlite3.Row]:
+    if media is None:
+        return conn.execute("SELECT * FROM watchlist ORDER BY id").fetchall()
+    return conn.execute("SELECT * FROM watchlist WHERE media = ? ORDER BY id",
+                        (media,)).fetchall()
+
+
 def get_watchlist(media: str | None = None) -> list[dict]:
     """All items, or only those of one media type."""
-    items = _load("watchlist.json", [])
-    if media is None:
-        return items
-    _rating_file(media)  # validates
-    return [i for i in items if item_media(i) == media]
+    if media is not None:
+        _check_media(media)
+    with _db() as conn:
+        return [_item(r) for r in _rows(conn, media)]
 
 
 def item_media(item: dict) -> str:
@@ -104,8 +251,9 @@ def _same(a: str, b: str) -> bool:
     return a.strip().lower() == b.strip().lower()
 
 
-def _match(item: dict, title: str, media: str) -> bool:
-    return item_media(item) == media and _same(item["title"], title)
+def _find(conn, title: str, media: str) -> sqlite3.Row | None:
+    # Compared in Python so case folding works for non-ASCII titles too.
+    return next((r for r in _rows(conn, media) if _same(r["title"], title)), None)
 
 
 def add_to_watchlist(title: str, year: int | None = None, tmdb_id: int | None = None,
@@ -113,52 +261,58 @@ def add_to_watchlist(title: str, year: int | None = None, tmdb_id: int | None = 
     title = title.strip()
     if not title:
         raise ValueError("title is required")
-    _rating_file(media)  # validates
-    items = get_watchlist()
-    existing = next((i for i in items if _match(i, title, media)), None)
-    if existing is not None:
-        if tmdb_id is not None and "tmdb_id" not in existing:  # fill in a missing link
-            existing["tmdb_id"] = tmdb_id
-            _save("watchlist.json", items)
-        return  # already there
-    item = {"title": title, "year": year}
-    if tmdb_id is not None:
-        item["tmdb_id"] = tmdb_id
-    if media == "tv":
-        item["media"] = "tv"
-    items.append(item)
-    _save("watchlist.json", items)
+    _check_media(media)
+    with _db() as conn:
+        existing = _find(conn, title, media)
+        if existing is not None:
+            if tmdb_id is not None and existing["tmdb_id"] is None:  # fill in a missing link
+                conn.execute("UPDATE watchlist SET tmdb_id = ? WHERE id = ?",
+                             (tmdb_id, existing["id"]))
+            return  # already there
+        conn.execute("INSERT INTO watchlist (media, title, year, tmdb_id) VALUES (?, ?, ?, ?)",
+                     (media, title, year, tmdb_id))
 
 
 def remove_from_watchlist(title: str, media: str = "movie") -> bool:
-    items = get_watchlist()
-    kept = [i for i in items if not _match(i, title, media)]
-    if len(kept) == len(items):
-        return False
-    _save("watchlist.json", kept)
-    return True
+    with _db() as conn:
+        ids = [(r["id"],) for r in _rows(conn, media) if _same(r["title"], title)]
+        conn.executemany("DELETE FROM watchlist WHERE id = ?", ids)
+    return bool(ids)
 
 
 def mark_watched(title: str, rating: int, media: str = "movie") -> None:
-    """Take a title off the watchlist and rate it. Nothing changes if the input is invalid."""
+    """Take a title off the watchlist and rate it, in one transaction.
+
+    Nothing changes if the input is invalid.
+    """
     if not 1 <= rating <= 5:
         raise ValueError("rating must be between 1 and 5")
-    item = next((i for i in get_watchlist() if _match(i, title, media)), None)
-    if item is None:
-        raise ValueError(f"'{title.strip()}' is not on your watchlist")
-    remove_from_watchlist(title, media)
-    set_rating(item["title"], rating, media)
+    _check_media(media)
+    with _db() as conn:
+        row = _find(conn, title, media)
+        if row is None:
+            raise ValueError(f"'{title.strip()}' is not on your watchlist")
+        conn.executemany("DELETE FROM watchlist WHERE id = ?",
+                         [(r["id"],) for r in _rows(conn, media) if _same(r["title"], title)])
+        conn.execute("INSERT INTO ratings VALUES (?, ?, ?) "
+                     "ON CONFLICT (media, title) DO UPDATE SET rating = excluded.rating",
+                     (media, row["title"], rating))
 
 
-# --- config ---
+# --- config (values stored as JSON text) ---
+def _get_config(key: str):
+    with _db() as conn:
+        row = conn.execute("SELECT value FROM config WHERE key = ?", (key,)).fetchone()
+    return None if row is None else json.loads(row["value"])
+
+
 def get_country() -> str | None:
-    return _load("config.json", {}).get("country")
+    return _get_config("country")
 
 
 def set_country(code: str) -> None:
     code = code.strip().upper()
     if len(code) != 2 or not code.isalpha():
         raise ValueError("country must be a 2-letter code, e.g. NL")
-    cfg = _load("config.json", {})
-    cfg["country"] = code
-    _save("config.json", cfg)
+    with _db() as conn:
+        conn.execute("INSERT OR REPLACE INTO config VALUES ('country', ?)", (json.dumps(code),))

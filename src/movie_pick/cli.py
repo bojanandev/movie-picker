@@ -78,6 +78,8 @@ def build_parser() -> argparse.ArgumentParser:
     wl.add_argument("--check", action="store_true",
                     help="with 'list': also show streaming services and scores")
 
+    sub.add_parser("where", help="show where your data is stored (SQLite database)")
+
     sub.add_parser("models", help="list Gemini models your key can use (for MOVIE_PICK_GEMINI_MODEL)")
 
     w = sub.add_parser("web", help="start the local web interface")
@@ -189,6 +191,11 @@ def main(argv: list[str] | None = None) -> int:
             _print_results([result], notes, store.get_services())
         elif args.cmd == "watchlist":
             return _watchlist(args)
+        elif args.cmd == "where":
+            info = store.migration_info()
+            print(f"Database: {info['db']}")
+            if info["migrated_from"]:
+                print(f"Imported from JSON in {info['migrated_from']} on {info['migrated_at']}")
         elif args.cmd == "models":
             names = recommender.list_gemini_models()
             print("\n".join(names) if names else "No text-generation models found.")
