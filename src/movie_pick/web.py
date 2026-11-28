@@ -1,5 +1,6 @@
 """Local web interface. Single user, bound to 127.0.0.1; keys never reach the browser."""
 import os
+import time
 from functools import wraps
 from urllib.parse import urlparse
 
@@ -9,6 +10,7 @@ from . import pipeline, store
 from .cli import MAX_COUNT
 
 ALLOWED_HOSTS = {"localhost", "127.0.0.1"}
+WATCH_CACHE_SECONDS = 6 * 3600  # streaming/scores for watchlist cards, per title
 
 
 def _error(message: str, status: int = 400):
@@ -88,6 +90,9 @@ def api(view):
 
 def create_app() -> Flask:
     app = Flask(__name__)
+    # (country, media, lower title) -> (time, result json without "mine"). In memory only,
+    # so the Watchlist tab can show full cards on every visit without re-asking TMDB/OMDb.
+    watch_cache: dict[tuple, tuple[float, dict]] = {}
 
     @app.before_request
     def guard():
@@ -209,14 +214,34 @@ def create_app() -> Flask:
     @app.post("/api/watchlist/check")
     @api
     def watch_check():
-        _body()
-        services = store.get_services()
-        pairs, notes = pipeline.watchlist_status(store.get_watchlist(), store.get_country())
-        return jsonify(
-            results=[{"watch_title": item["title"], "watch_media": store.item_media(item),
-                      **_result_json(r, services)} for item, r in pairs],
-            notes=notes,
-        )
+        refresh = bool(_body().get("refresh"))
+        services, country = store.get_services(), store.get_country()
+        items = store.get_watchlist()
+        now = time.time()
+
+        def key(item):
+            return ((country or "").upper(), store.item_media(item), item["title"].lower())
+
+        fresh = {} if refresh else {
+            key(i): watch_cache[key(i)][1] for i in items
+            if key(i) in watch_cache and now - watch_cache[key(i)][0] < WATCH_CACHE_SECONDS}
+        todo = [i for i in items if key(i) not in fresh]
+        notes = []
+        if todo or not country:
+            pairs, notes = pipeline.watchlist_status(todo, country)
+            for item, r in pairs:
+                data = {"watch_title": item["title"], "watch_media": store.item_media(item),
+                        **_result_json(r, [])}
+                data.pop("mine")
+                watch_cache[key(item)] = (now, data)
+                fresh[key(item)] = data
+        results = []
+        for item in items:
+            data = fresh.get(key(item))
+            if data is not None:
+                mine = [p for p in data["providers"] if pipeline.on_service([p], services)]
+                results.append({**data, "mine": mine})
+        return jsonify(results=results, notes=notes)
 
     @app.post("/api/lookup")
     @api

@@ -201,3 +201,28 @@ def test_web_watchlist_still_blocks_foreign_origin(client):
     res = client.post("/api/watchlist", data=json.dumps({"title": "Heat"}),
                       content_type="application/json", headers={"Origin": "http://evil.example"})
     assert res.status_code == 403 and store.get_watchlist() == []
+
+
+def test_web_check_availability_caches_per_title(client, monkeypatch):
+    store.set_country("NL")
+    store.add_to_watchlist("Heat")
+    calls = []
+
+    def fake_status(items, country):
+        calls.append([i["title"] for i in items])
+        return [(i, pipeline.Result(recommender.Pick(i["title"], 1995, ""),
+                                    Movie(len(calls), i["title"], 1995), ["Netflix"], None))
+                for i in items], []
+    monkeypatch.setattr(pipeline, "watchlist_status", fake_status)
+
+    assert post(client, "/api/watchlist/check", {}).get_json()["results"][0]["mine"] == []
+    store.add_service("Netflix")  # "mine" is recomputed from the cache
+    body = post(client, "/api/watchlist/check", {}).get_json()
+    assert calls == [["Heat"]] and body["results"][0]["mine"] == ["Netflix"]
+
+    store.add_to_watchlist("Alien")  # only the new title is fetched
+    body = post(client, "/api/watchlist/check", {}).get_json()
+    assert calls[-1] == ["Alien"] and [r["watch_title"] for r in body["results"]] == ["Heat", "Alien"]
+
+    post(client, "/api/watchlist/check", {"refresh": True})
+    assert calls[-1] == ["Heat", "Alien"]
