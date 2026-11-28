@@ -1,0 +1,203 @@
+"""Local web interface. Single user, bound to 127.0.0.1; keys never reach the browser."""
+import os
+from functools import wraps
+from urllib.parse import urlparse
+
+from flask import Flask, jsonify, render_template, request
+
+from . import pipeline, store
+from .cli import MAX_COUNT
+
+ALLOWED_HOSTS = {"localhost", "127.0.0.1"}
+
+
+def _error(message: str, status: int = 400):
+    return jsonify(error=message), status
+
+
+def _body() -> dict:
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        raise ValueError("expected a JSON object")
+    return data
+
+
+def _text(data: dict, key: str) -> str:
+    value = data.get(key)
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{key} is required")
+    return value.strip()
+
+
+def _number(data: dict, key: str, kind):
+    value = data.get(key)
+    if value in (None, ""):
+        return None
+    try:
+        return kind(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"{key} must be a number") from None
+
+
+def _result_json(r: pipeline.Result, services: list[str]) -> dict:
+    return {
+        "title": r.movie.title,
+        "id": r.movie.id,
+        "tmdb_url": f"https://www.themoviedb.org/movie/{int(r.movie.id)}",
+        "year": r.movie.year or r.pick.year,
+        "reason": r.pick.reason,
+        "providers": r.providers,
+        "mine": [p for p in r.providers if pipeline.on_service([p], services)],
+        "imdb": r.scores.imdb if r.scores else None,
+        "rt": r.scores.rt if r.scores else None,
+    }
+
+
+def api(view):
+    """Turn user-facing errors into {error: ...} with HTTP 400."""
+    @wraps(view)
+    def wrapper(*args, **kwargs):
+        try:
+            return view(*args, **kwargs)
+        except pipeline.USER_ERRORS as e:
+            return _error(str(e))
+    return wrapper
+
+
+def create_app() -> Flask:
+    app = Flask(__name__)
+
+    @app.before_request
+    def guard():
+        # Blocks DNS rebinding (Host) and cross-site requests (Origin, content type).
+        if request.host.rsplit(":", 1)[0] not in ALLOWED_HOSTS:
+            return _error("forbidden host", 403)
+        origin = request.headers.get("Origin")
+        if origin and urlparse(origin).netloc != request.host:
+            return _error("forbidden origin", 403)
+        if request.method in ("POST", "DELETE") and not request.is_json:
+            return _error("Content-Type must be application/json", 415)
+
+    @app.get("/")
+    def index():
+        return render_template("index.html", max_count=MAX_COUNT)
+
+    @app.get("/api/state")
+    def state():
+        return jsonify(
+            ratings=store.get_ratings(),
+            services=store.get_services(),
+            country=store.get_country(),
+            watchlist=store.get_watchlist(),
+            provider=os.environ.get("MOVIE_PICK_PROVIDER", "claude").strip().lower() or "claude",
+            keys={  # booleans only, never values
+                "anthropic": bool(os.environ.get("ANTHROPIC_API_KEY")),
+                "gemini": bool(os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")),
+                "tmdb": bool(os.environ.get("TMDB_READ_TOKEN") or os.environ.get("TMDB_API_KEY")),
+                "omdb": bool(os.environ.get("OMDB_API_KEY")),
+            },
+        )
+
+    @app.post("/api/rate")
+    @api
+    def rate():
+        data = _body()
+        rating = _number(data, "rating", int)
+        if rating is None:
+            raise ValueError("rating is required")
+        store.set_rating(_text(data, "title"), rating)
+        return jsonify(ok=True)
+
+    @app.delete("/api/rate")
+    @api
+    def unrate():
+        return jsonify(removed=store.remove_rating(_text(_body(), "title")))
+
+    @app.post("/api/services")
+    @api
+    def add_service():
+        store.add_service(_text(_body(), "name"))
+        return jsonify(ok=True)
+
+    @app.delete("/api/services")
+    @api
+    def remove_service():
+        return jsonify(removed=store.remove_service(_text(_body(), "name")))
+
+    @app.post("/api/country")
+    @api
+    def country():
+        store.set_country(_text(_body(), "code"))
+        return jsonify(ok=True)
+
+    @app.post("/api/suggest")
+    @api
+    def suggest():
+        data = _body()
+        # suggest = mood via Claude; similar = TMDB recommendations; similar_claude = via Claude
+        kind = data.get("kind", "suggest")
+        if kind not in ("suggest", "similar", "similar_claude"):
+            raise ValueError("kind must be 'suggest', 'similar' or 'similar_claude'")
+        count = _number(data, "count", int) or 5
+        if not 1 <= count <= MAX_COUNT:
+            raise ValueError(f"count must be a whole number from 1 to {MAX_COUNT}")
+        text = _text(data, "text")
+        services = store.get_services()
+        common = (store.get_ratings(), services, store.get_country(),
+                  bool(data.get("any_service")), count)
+        options = {"min_imdb": _number(data, "min_imdb", float),
+                   "min_rt": _number(data, "min_rt", int),
+                   "exclude": [w["title"] for w in store.get_watchlist()]}
+        if kind == "similar":
+            results, notes = pipeline.run_tmdb_similar(text, *common, **options)
+        else:
+            results, notes = pipeline.run(
+                "similar" if kind == "similar_claude" else "suggest", text, *common, **options)
+        return jsonify(results=[_result_json(r, services) for r in results], notes=notes)
+
+    @app.post("/api/watchlist")
+    @api
+    def watch_add():
+        data = _body()
+        store.add_to_watchlist(_text(data, "title"), _number(data, "year", int) or None,
+                               _number(data, "tmdb_id", int))
+        return jsonify(ok=True)
+
+    @app.delete("/api/watchlist")
+    @api
+    def watch_remove():
+        return jsonify(removed=store.remove_from_watchlist(_text(_body(), "title")))
+
+    @app.post("/api/watchlist/watched")
+    @api
+    def watch_done():
+        data = _body()
+        rating = _number(data, "rating", int)
+        if rating is None:
+            raise ValueError("rating is required")
+        store.mark_watched(_text(data, "title"), rating)
+        return jsonify(ok=True)
+
+    @app.post("/api/watchlist/check")
+    @api
+    def watch_check():
+        _body()
+        services = store.get_services()
+        pairs, notes = pipeline.watchlist_status(store.get_watchlist(), store.get_country())
+        return jsonify(
+            results=[{"watch_title": t, **_result_json(r, services)} for t, r in pairs],
+            notes=notes,
+        )
+
+    @app.post("/api/lookup")
+    @api
+    def lookup():
+        result, notes = pipeline.lookup(_text(_body(), "title"), store.get_country())
+        return jsonify(result=_result_json(result, store.get_services()), notes=notes)
+
+    return app
+
+
+def run(port: int = 5000) -> None:
+    print(f"movie-pick web UI: http://127.0.0.1:{port}  (Ctrl+C to stop)")
+    create_app().run(host="127.0.0.1", port=port, debug=False)

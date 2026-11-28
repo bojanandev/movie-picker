@@ -1,0 +1,11 @@
+Metadata-Version: 2.4
+Name: movie-pick
+Version: 0.1.0
+Summary: CLI movie recommender using Claude, your ratings and streaming services
+Requires-Python: >=3.10
+Requires-Dist: anthropic
+Requires-Dist: httpx
+Requires-Dist: flask
+Requires-Dist: google-genai
+Provides-Extra: dev
+Requires-Dist: pytest; extra == "dev"

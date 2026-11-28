@@ -1,0 +1,45 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Project
+
+`movie-pick` is a personal learning project: a Python CLI that recommends movies using the Claude API, the user's ratings, their streaming subscriptions, and IMDb/Rotten Tomatoes scores. It is a personal project, so keep Valtech and client data out of it (code, tests, sample data).
+
+## Commands (Windows / PowerShell)
+
+```powershell
+.\.venv\Scripts\python -m pip install -e ".[dev]"   # install (venv already at .venv)
+.\.venv\Scripts\python -m pytest -q                 # all tests
+.\.venv\Scripts\python -m pytest tests/test_store_cli.py::test_rating_roundtrip_and_update   # single test
+.\.venv\Scripts\movie-pick <command>                # run the CLI (or: python -m movie_pick.cli)
+```
+
+No linter is configured yet.
+
+## Architecture
+
+- `src/movie_pick/cli.py`: argparse subcommands; `main(argv)` returns an exit code (2 on user errors) so tests call it directly.
+- `src/movie_pick/store.py`: JSON persistence (`ratings.json`, `services.json`, `config.json`) in `data/` at the repo root. Set `MOVIE_PICK_DATA` to redirect it; tests do this with a `tmp_path` autouse fixture, so tests must never touch real data. `data/` is gitignored.
+
+- `src/movie_pick/recommender.py` + `prompts.py`: `suggest()`/`similar()` ask an AI provider chosen by `MOVIE_PICK_PROVIDER` (`claude` default, or `gemini`) and parse the JSON reply, dropping already-rated titles. Claude: `client.messages.create` with JSON-schema `output_config`, effort `low`, key `ANTHROPIC_API_KEY`. Gemini: `google-genai` `generate_content` with `response_mime_type="application/json"` (shape given in the prompt, not a schema, so it works across SDK versions), key `GEMINI_API_KEY`, model from `MOVIE_PICK_GEMINI_MODEL` (default alias `gemini-flash-latest`, unverified; free-tier quota varies per model). Failures raise `RecommenderError` (the CLI prints them, exit code 2). Tests pass a fake `client`; no real API calls.
+
+- `src/movie_pick/config.py`: `app_dir()` (project root for a source checkout, else `~/.movie-pick`; holds `data/` and `.env`) and the `.env` loader (override with `MOVIE_PICK_ENV_FILE`); never overrides real env vars and skips empty values. `cli.main` calls it first.
+- `src/movie_pick/tmdb.py`: `TmdbClient.find_movie` (same title ignoring case/punctuation/leading "The", and year within 1, to reject hallucinated titles), `details` (one call returning flatrate providers for a country plus the IMDb id) and `check` (cheap auth probe; the pipeline calls it before the paid Claude call). Auth: `TMDB_READ_TOKEN` (Bearer) or `TMDB_API_KEY`.
+- `src/movie_pick/pipeline.py`: three entry points sharing `_collect` (verify on TMDB, filter to subscriptions with loose name match, OMDb scores and thresholds, stop at `count`, notes about what was dropped; one round only). `run()` asks Claude for count x 3 candidates; `run_tmdb_similar()` uses TMDB's recommendations (no Claude, needs only TMDB/OMDb keys); `lookup()` reports where one title streams plus its scores. CLI `similar` defaults to TMDB (`--claude` switches); web kinds are `suggest` (Claude mood), `similar` (TMDB), `similar_claude`.
+
+- `src/movie_pick/web.py` + `templates/index.html`: local Flask UI (`movie-pick web [--port 5000]`, binds 127.0.0.1 only). JSON API under `/api/*` reuses `store` and `pipeline.run`; user-facing errors come from `pipeline.USER_ERRORS` (shared with the CLI) and map to HTTP 400. A `before_request` guard rejects foreign `Host` (DNS rebinding), foreign `Origin`, and non-JSON POST/DELETE; `/api/state` returns only booleans for keys. The page inserts all server text with `textContent`, never `innerHTML`.
+
+- Watchlist: `store.py` keeps `watchlist.json` (`[{title, year}]`; `mark_watched` removes the entry and rates it, validating first). Watchlisted titles are excluded from every suggestion path via the `exclude` argument of `pipeline._collect` (CLI and web pass the watchlist titles). `pipeline.watchlist_status` fetches streaming and scores on demand (CLI `watchlist list --check`, web "Check availability"), never on page load.
+
+Design rule: Claude only proposes and explains; availability and scores must always come from the APIs, never from the model.
+
+- `src/movie_pick/omdb.py`: `OmdbClient.get_scores(imdb_id)` returns IMDb (0-10) and Rotten Tomatoes (0-100). The IMDb id comes from `TmdbClient.imdb_id`, so OMDb is looked up by id, not title. Scores are optional: without `OMDB_API_KEY` the pipeline skips them, but `--min-imdb`/`--min-rt` then fail with a clear error. Unscored titles fail any threshold. If OMDb breaks mid-run (e.g. daily limit) and no threshold was set, the run continues unscored with a note.
+- Ranking (`pipeline.rank`): 50% Claude's order, 50% average of available scores (neutral 0.5 if unscored). Applied only to the first `count` survivors, which keeps OMDb calls low.
+
+## Conventions
+
+- API keys come only from env vars `ANTHROPIC_API_KEY`, `TMDB_API_KEY`, `OMDB_API_KEY`; never store or commit them.
+- Default model is `claude-sonnet-5-5`, overridable via `MOVIE_PICK_MODEL`.
+- All external calls (Claude, TMDB, OMDb) must be mocked in tests.
+- Use official APIs only; no scraping of IMDb or Rotten Tomatoes.

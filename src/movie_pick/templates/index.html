@@ -1,0 +1,408 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Movie Pick</title>
+<style>
+  :root {
+    --bg: #f6f5f2; --card: #ffffff; --text: #1d1d1b; --muted: #6a6a64;
+    --line: #dedcd5; --accent: #b3402a; --accent-text: #ffffff; --chip: #ece9e1;
+    --good: #2f7d4f; --warn-bg: #fff3d6; --warn-text: #6b4a00; --err: #b3261e;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #161614; --card: #211f1d; --text: #ecebe6; --muted: #9a988f;
+      --line: #36342f; --accent: #e0664d; --accent-text: #1a0e0a; --chip: #2e2c28;
+      --good: #6cc48b; --warn-bg: #3a2f10; --warn-text: #f0cf7a; --err: #f2867f;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { padding: 20px 16px 4px; max-width: 1080px; margin: 0 auto; }
+  h1 { margin: 0; font-size: 1.5rem; }
+  h2 { margin: 0 0 12px; font-size: 1.05rem; }
+  main { max-width: 1080px; margin: 0 auto; padding: 12px 16px 40px;
+         display: grid; grid-template-columns: 1fr 320px; gap: 16px; align-items: start; }
+  @media (max-width: 800px) { main { grid-template-columns: 1fr; } }
+  section, .card { background: var(--card); border: 1px solid var(--line);
+                   border-radius: 12px; padding: 16px; }
+  aside { display: grid; gap: 16px; }
+  label { display: block; font-size: .85rem; color: var(--muted); margin-bottom: 4px; }
+  input, select, button { font: inherit; color: inherit; }
+  input[type=text], input[type=number], select {
+    width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px;
+    background: var(--bg); }
+  input:focus-visible, select:focus-visible, button:focus-visible {
+    outline: 2px solid var(--accent); outline-offset: 2px; }
+  .row { display: flex; gap: 8px; align-items: end; flex-wrap: wrap; }
+  .row > * { flex: 1 1 110px; }
+  .row > .grow { flex: 3 1 220px; }
+  .check { display: flex; gap: 8px; align-items: center; margin: 0; color: var(--text); font-size: .95rem; }
+  button { padding: 8px 14px; border: 1px solid var(--line); border-radius: 8px;
+           background: var(--card); cursor: pointer; }
+  button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent);
+                   font-weight: 600; }
+  button:disabled { opacity: .55; cursor: wait; }
+  .x { padding: 0 8px; line-height: 1.4; border: 0; background: transparent; color: var(--muted); }
+  .x:hover { color: var(--err); }
+  .banner { background: var(--warn-bg); color: var(--warn-text); border-radius: 10px;
+            padding: 10px 14px; margin: 8px 0 0; font-size: .92rem; }
+  .banner[hidden] { display: none; }
+  .error { color: var(--err); margin: 10px 0 0; }
+  .status { color: var(--muted); margin: 10px 0 0; }
+  .results { display: grid; gap: 12px; margin-top: 16px; }
+  .result h3 { margin: 0; font-size: 1.1rem; }
+  .result .year { color: var(--muted); font-weight: 400; }
+  .result p { margin: 6px 0 10px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { background: var(--chip); border-radius: 999px; padding: 2px 10px; font-size: .85rem; }
+  .chip.score { color: var(--good); font-weight: 600; }
+  .notes { color: var(--muted); font-size: .9rem; margin: 10px 0 0; padding-left: 18px; }
+  ul.list { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 4px; }
+  ul.list li { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .muted { color: var(--muted); font-size: .9rem; }
+  button.small { padding: 2px 10px; font-size: .85rem; }
+  .result button.small { margin-top: 10px; }
+  ul.list li.wl-item { display: grid; gap: 6px; }
+  .wl-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .wl-top select { width: auto; padding: 2px 6px; }
+  .spinner { display: inline-block; width: 14px; height: 14px; border: 2px solid var(--line);
+             border-top-color: var(--accent); border-radius: 50%; vertical-align: -2px;
+             animation: spin .8s linear infinite; margin-right: 6px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 3s; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Movie Pick</h1>
+  <div id="banner" class="banner" hidden></div>
+</header>
+<main>
+  <div>
+    <section aria-labelledby="find-h">
+      <h2 id="find-h">Find a movie</h2>
+      <form id="suggest-form">
+        <div class="row">
+          <div>
+            <label for="kind">Mode</label>
+            <select id="kind">
+              <option value="similar">Similar to a movie (TMDB)</option>
+              <option value="suggest">By mood or request (AI)</option>
+              <option value="similar_claude">Similar to a movie (AI)</option>
+            </select>
+          </div>
+          <div class="grow">
+            <label for="text" id="text-label">Which movie?</label>
+            <input type="text" id="text" required maxlength="300" placeholder="Parasite">
+          </div>
+        </div>
+        <div class="row" style="margin-top:12px">
+          <div><label for="count">How many</label>
+            <input type="number" id="count" min="1" max="{{ max_count }}" value="5"></div>
+          <div><label for="min-imdb">Min IMDb</label>
+            <input type="number" id="min-imdb" min="0" max="10" step="0.1" placeholder="e.g. 7"></div>
+          <div><label for="min-rt">Min Rotten Tomatoes %</label>
+            <input type="number" id="min-rt" min="0" max="100" placeholder="e.g. 75"></div>
+        </div>
+        <div class="row" style="margin-top:12px; align-items:center">
+          <label class="check"><input type="checkbox" id="any-service"> Include titles not on my services</label>
+          <button class="primary" id="go" type="submit" style="flex:0 0 auto">Find movies</button>
+        </div>
+      </form>
+      <p id="status" class="status" role="status" aria-live="polite" hidden></p>
+      <p id="error" class="error" role="alert" hidden></p>
+      <div id="results" class="results"></div>
+      <ul id="notes" class="notes" hidden></ul>
+    </section>
+
+    <section aria-labelledby="lookup-h" style="margin-top:16px">
+      <h2 id="lookup-h">Look up a title</h2>
+      <form id="lookup-form" class="row">
+        <div class="grow"><label for="lookup-title" class="muted">Where does it stream, and how is it rated?</label>
+          <input type="text" id="lookup-title" required maxlength="300" placeholder="Heat" autocomplete="off"></div>
+        <button type="submit" id="lookup-go" style="flex:0 0 auto">Look up</button>
+      </form>
+      <p id="lookup-error" class="error" role="alert" hidden></p>
+      <div id="lookup-result" class="results"></div>
+    </section>
+  </div>
+
+  <aside>
+    <section aria-labelledby="country-h">
+      <h2 id="country-h">Country</h2>
+      <form id="country-form" class="row">
+        <div><label for="country" class="muted">2-letter code</label>
+          <input type="text" id="country" maxlength="2" placeholder="NL" autocomplete="off"></div>
+        <button type="submit" style="flex:0 0 auto">Save</button>
+      </form>
+    </section>
+
+    <section aria-labelledby="services-h">
+      <h2 id="services-h">My services</h2>
+      <form id="service-form" class="row">
+        <div><label for="service" class="muted">Add a service</label>
+          <input type="text" id="service" placeholder="Netflix" autocomplete="off"></div>
+        <button type="submit" style="flex:0 0 auto">Add</button>
+      </form>
+      <ul id="services" class="list"></ul>
+    </section>
+
+    <section aria-labelledby="watch-h">
+      <h2 id="watch-h">Watchlist</h2>
+      <button type="button" id="watch-check" class="small">Check availability</button>
+      <ul id="watchlist" class="list"></ul>
+      <ul id="watch-notes" class="notes"></ul>
+    </section>
+
+    <section aria-labelledby="ratings-h">
+      <h2 id="ratings-h">My ratings</h2>
+      <form id="rating-form" class="row">
+        <div class="grow"><label for="rate-title" class="muted">Movie</label>
+          <input type="text" id="rate-title" placeholder="Inception" autocomplete="off"></div>
+        <div style="flex:0 0 70px"><label for="rate-value" class="muted">Rating</label>
+          <select id="rate-value"><option>5</option><option>4</option><option>3</option>
+            <option>2</option><option>1</option></select></div>
+        <button type="submit" style="flex:0 0 auto">Save</button>
+      </form>
+      <ul id="ratings" class="list"></ul>
+    </section>
+  </aside>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let watchItems = [];      // [{title, year}] from /api/state
+let availability = {};    // lowercase watchlist title -> result from "Check availability"
+
+async function api(method, path, body) {
+  const res = await fetch(path, {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  let data = {};
+  try { data = await res.json(); } catch (_) {}
+  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+  return data;
+}
+
+function el(tag, props = {}, ...children) {
+  const node = document.createElement(tag);
+  Object.assign(node, props);            // text goes in via textContent, never innerHTML
+  node.append(...children);
+  return node;
+}
+
+function showError(message) {
+  $("error").textContent = message || "";
+  $("error").hidden = !message;
+}
+
+function listItem(label, onRemove, removeLabel) {
+  const btn = el("button", { type: "button", className: "x", textContent: "×" });
+  btn.setAttribute("aria-label", removeLabel);
+  btn.addEventListener("click", onRemove);
+  return el("li", {}, el("span", { textContent: label }), btn);
+}
+
+async function act(fn) {
+  try { showError(""); await fn(); await loadState(); }
+  catch (e) { showError(e.message); }
+}
+
+async function loadState() {
+  const s = await api("GET", "/api/state");
+  $("country").value = s.country || "";
+
+  const missing = [];
+  const [aiKey, aiName] = s.provider === "gemini" ? ["gemini", "GEMINI_API_KEY"] : ["anthropic", "ANTHROPIC_API_KEY"];
+  if (!s.keys[aiKey]) missing.push(`${aiName} (only the AI modes need it; provider: ${s.provider})`);
+  if (!s.keys.tmdb) missing.push("TMDB_READ_TOKEN or TMDB_API_KEY (nothing can be looked up without it)");
+  if (!s.keys.omdb) missing.push("OMDB_API_KEY (no IMDb / Rotten Tomatoes scores)");
+  $("banner").hidden = missing.length === 0;
+  $("banner").textContent = missing.length ? "Not found in .env: " + missing.join("; ") : "";
+
+  const services = $("services"); services.replaceChildren();
+  if (!s.services.length) services.append(el("li", { className: "muted", textContent: "None yet." }));
+  for (const name of s.services) {
+    services.append(listItem(name, () => act(() => api("DELETE", "/api/services", { name })),
+                             `Remove ${name}`));
+  }
+
+  watchItems = s.watchlist;
+  renderWatchlist();
+
+  const ratings = $("ratings"); ratings.replaceChildren();
+  const entries = Object.entries(s.ratings).sort((a, b) => b[1] - a[1]);
+  if (!entries.length) ratings.append(el("li", { className: "muted", textContent: "None yet." }));
+  for (const [title, value] of entries) {
+    ratings.append(listItem(`${value}/5  ${title}`,
+                            () => act(() => api("DELETE", "/api/rate", { title })),
+                            `Remove rating for ${title}`));
+  }
+}
+
+$("kind").addEventListener("change", () => {
+  const mood = $("kind").value === "suggest";
+  $("text-label").textContent = mood ? "What are you in the mood for?" : "Which movie?";
+  $("text").placeholder = mood ? "tense but not gory" : "Parasite";
+});
+
+$("country-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  act(() => api("POST", "/api/country", { code: $("country").value }));
+});
+$("service-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  act(async () => { await api("POST", "/api/services", { name: $("service").value });
+                    $("service").value = ""; });
+});
+$("rating-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  act(async () => { await api("POST", "/api/rate",
+                              { title: $("rate-title").value, rating: $("rate-value").value });
+                    $("rate-title").value = ""; });
+});
+
+function chipsFor(r) {
+  const chips = el("div", { className: "chips" });
+  for (const p of r.providers) chips.append(el("span", { className: "chip", textContent: p }));
+  if (!r.providers.length) chips.append(el("span", { className: "chip", textContent: "Not on subscription services" }));
+  chips.append(el("span", { className: "chip" + (r.mine.length ? " score" : ""),
+    textContent: r.mine.length ? "On your services: " + r.mine.join(", ") : "Not on your services" }));
+  if (r.imdb != null) chips.append(el("span", { className: "chip score", textContent: `IMDb ${r.imdb}` }));
+  if (r.rt != null) chips.append(el("span", { className: "chip score", textContent: `RT ${r.rt}%` }));
+  return chips;
+}
+
+const onWatchlist = (title) => watchItems.some((i) => i.title.toLowerCase() === title.toLowerCase());
+
+// Only ever link to TMDB, and open it in a new tab without giving it access to this page.
+function tmdbLink(url, text) {
+  if (typeof url !== "string" || !url.startsWith("https://www.themoviedb.org/movie/")) {
+    return el("span", { textContent: text });
+  }
+  return el("a", { href: url, target: "_blank", rel: "noopener noreferrer", textContent: text });
+}
+
+function renderResult(r) {
+  const card = el("article", { className: "card result" },
+    el("h3", {}, tmdbLink(r.tmdb_url, r.title), " ",
+       el("span", { className: "year", textContent: `(${r.year})` })));
+  if (r.reason) card.append(el("p", { textContent: r.reason }));
+  card.append(chipsFor(r));
+  const add = el("button", { type: "button", className: "small",
+    textContent: onWatchlist(r.title) ? "On watchlist" : "Add to watchlist",
+    disabled: onWatchlist(r.title) });
+  add.addEventListener("click", async () => {
+    add.disabled = true;
+    try {
+      await api("POST", "/api/watchlist", { title: r.title, year: r.year, tmdb_id: r.id });
+      add.textContent = "On watchlist";
+      await loadState();
+    } catch (e) { add.disabled = false; showError(e.message); }
+  });
+  card.append(add);
+  return card;
+}
+
+function askRating(top, item) {
+  const select = el("select");
+  for (const n of [5, 4, 3, 2, 1]) select.append(el("option", { value: String(n), textContent: `${n}/5` }));
+  select.setAttribute("aria-label", `Rating for ${item.title}`);
+  const save = el("button", { type: "button", className: "small", textContent: "Save" });
+  const cancel = el("button", { type: "button", className: "x", textContent: "Cancel" });
+  save.addEventListener("click", () => act(() =>
+    api("POST", "/api/watchlist/watched", { title: item.title, rating: select.value })));
+  cancel.addEventListener("click", renderWatchlist);
+  top.replaceChildren(el("span", { textContent: item.title }), el("span", {}, select, " ", save, cancel));
+}
+
+function renderWatchlist() {
+  const ul = $("watchlist"); ul.replaceChildren();
+  if (!watchItems.length) ul.append(el("li", { className: "muted", textContent: "Nothing saved yet." }));
+  for (const item of watchItems) {
+    const info = availability[item.title.toLowerCase()];
+    const url = info ? info.tmdb_url
+      : (Number.isInteger(item.tmdb_id) ? `https://www.themoviedb.org/movie/${item.tmdb_id}` : null);
+    const top = el("div", { className: "wl-top" },
+      tmdbLink(url, item.year ? `${item.title} (${item.year})` : item.title));
+    const watched = el("button", { type: "button", className: "small", textContent: "Watched" });
+    watched.addEventListener("click", () => askRating(top, item));
+    const remove = el("button", { type: "button", className: "x", textContent: "×" });
+    remove.setAttribute("aria-label", `Remove ${item.title} from watchlist`);
+    remove.addEventListener("click", () =>
+      act(() => api("DELETE", "/api/watchlist", { title: item.title })));
+    top.append(el("span", {}, watched, remove));
+    const li = el("li", { className: "wl-item" }, top);
+    if (info) li.append(chipsFor(info));
+    ul.append(li);
+  }
+}
+
+$("watch-check").addEventListener("click", async () => {
+  const btn = $("watch-check");
+  btn.disabled = true;
+  $("watch-notes").replaceChildren();
+  try {
+    const data = await api("POST", "/api/watchlist/check", {});
+    availability = {};
+    for (const r of data.results) availability[r.watch_title.toLowerCase()] = r;
+    renderWatchlist();
+    for (const n of data.notes) $("watch-notes").append(el("li", { textContent: n }));
+  } catch (e) { showError(e.message); }
+  finally { btn.disabled = false; }
+});
+
+$("lookup-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const err = $("lookup-error"); err.hidden = true;
+  $("lookup-result").replaceChildren();
+  $("lookup-go").disabled = true;
+  try {
+    const data = await api("POST", "/api/lookup", { title: $("lookup-title").value });
+    $("lookup-result").append(renderResult(data.result));
+    for (const n of data.notes) $("lookup-result").append(el("p", { className: "muted", textContent: "Note: " + n }));
+  } catch (ex) {
+    err.textContent = ex.message; err.hidden = false;
+  } finally {
+    $("lookup-go").disabled = false;
+  }
+});
+
+$("suggest-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  showError("");
+  $("results").replaceChildren(); $("notes").hidden = true;
+  $("go").disabled = true;
+  const status = $("status");
+  status.hidden = false;
+  const usesClaude = $("kind").value !== "similar";
+  status.replaceChildren(el("span", { className: "spinner" }),
+    usesClaude ? "Asking the AI model and checking TMDB. This can take up to 30 seconds…"
+               : "Checking TMDB and your services…");
+  try {
+    const data = await api("POST", "/api/suggest", {
+      kind: $("kind").value, text: $("text").value, count: $("count").value,
+      any_service: $("any-service").checked,
+      min_imdb: $("min-imdb").value, min_rt: $("min-rt").value,
+    });
+    if (!data.results.length) $("results").append(el("p", { className: "muted", textContent: "No matching suggestions." }));
+    for (const r of data.results) $("results").append(renderResult(r));
+    $("notes").replaceChildren(...data.notes.map((n) => el("li", { textContent: n })));
+    $("notes").hidden = data.notes.length === 0;
+  } catch (err) {
+    showError(err.message);
+  } finally {
+    status.hidden = true;
+    $("go").disabled = false;
+  }
+});
+
+loadState().catch((e) => showError(e.message));
+</script>
+</body>
+</html>

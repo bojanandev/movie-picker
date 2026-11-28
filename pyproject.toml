@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "movie-pick"
+version = "0.1.0"
+description = "CLI movie recommender using Claude, your ratings and streaming services"
+requires-python = ">=3.10"
+dependencies = ["anthropic", "httpx", "flask", "google-genai"]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[project.scripts]
+movie-pick = "movie_pick.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+movie_pick = ["templates/*.html"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

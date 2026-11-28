@@ -1,0 +1,7 @@
+anthropic
+httpx
+flask
+google-genai
+
+[dev]
+pytest

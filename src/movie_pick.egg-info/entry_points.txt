@@ -1,0 +1,2 @@
+[console_scripts]
+movie-pick = movie_pick.cli:main

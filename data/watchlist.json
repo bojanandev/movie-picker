@@ -1,0 +1,97 @@
+[
+  {
+    "title": "Glengarry Glen Ross",
+    "year": 1992
+  },
+  {
+    "title": "Casablanca",
+    "year": 1943
+  },
+  {
+    "title": "Manhattan",
+    "year": 1979
+  },
+  {
+    "title": "Donnie Darko",
+    "year": 2001
+  },
+  {
+    "title": "Memento",
+    "year": 2000
+  },
+  {
+    "title": "Before the Devil Knows You're Dead",
+    "year": 2007
+  },
+  {
+    "title": "Source Code",
+    "year": 2011
+  },
+  {
+    "title": "Mr. Arkadin",
+    "year": 1955
+  },
+  {
+    "title": "The Age of Innocence",
+    "year": 1993
+  },
+  {
+    "title": "After Hours",
+    "year": 1985
+  },
+  {
+    "title": "The Nice Guys",
+    "year": 2016,
+    "tmdb_id": 290250
+  },
+  {
+    "title": "Gangs of Lagos",
+    "year": 2023,
+    "tmdb_id": 1104040
+  },
+  {
+    "title": "Broadway Danny Rose",
+    "year": 1984,
+    "tmdb_id": 12762
+  },
+  {
+    "title": "Match Point",
+    "year": 2005,
+    "tmdb_id": 116
+  },
+  {
+    "title": "The Purple Rose of Cairo",
+    "year": 1985,
+    "tmdb_id": 10849
+  },
+  {
+    "title": "8\u00bd",
+    "year": 1963,
+    "tmdb_id": 422
+  },
+  {
+    "title": "Rashomon",
+    "year": 1950,
+    "tmdb_id": 548
+  },
+  {
+    "title": "2001: A Space Odyssey",
+    "year": 1968,
+    "tmdb_id": 62
+  },
+  {
+    "title": "M",
+    "year": 1931,
+    "tmdb_id": 832
+  },
+  {
+    "title": "Touch of Evil",
+    "year": 1958,
+    "tmdb_id": 1480
+  },
+  {
+    "title": "Once Upon a Time in America",
+    "year": 1984,
+    "tmdb_id": 311
+  }
+]
