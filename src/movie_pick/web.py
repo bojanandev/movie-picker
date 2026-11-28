@@ -6,7 +6,7 @@ from urllib.parse import urlparse
 
 from flask import Flask, jsonify, render_template, request
 
-from . import pipeline, store
+from . import pipeline, recommender, store
 from .cli import MAX_COUNT
 
 ALLOWED_HOSTS = {"localhost", "127.0.0.1"}
@@ -69,6 +69,7 @@ def _result_json(r: pipeline.Result, services: list[str]) -> dict:
         "tmdb_url": r.movie.url,
         "year": r.movie.year or r.pick.year,
         "reason": r.pick.reason,
+        "sources": r.pick.sources,
         "providers": r.providers,
         "mine": [p for p in r.providers if pipeline.on_service([p], services)],
         "imdb": r.scores.imdb if r.scores else None,
@@ -179,12 +180,15 @@ def create_app() -> Flask:
         options = {"min_imdb": _number(data, "min_imdb", float),
                    "min_rt": _number(data, "min_rt", int), "media": media,
                    "exclude": [w["title"] for w in store.get_watchlist(media)]}
+        ai = data.get("ai") or None
+        if ai is not None and ai not in recommender.PROVIDERS:
+            raise ValueError(f"ai must be one of: {', '.join(recommender.PROVIDERS)}")
         if kind == "similar":
             results, notes = pipeline.run_tmdb_similar(text, *common, **options)
         else:
             results, notes = pipeline.run(
                 "similar" if kind == "similar_claude" else "suggest", text, *common, **options,
-                other_ratings=store.get_ratings(other))
+                other_ratings=store.get_ratings(other), ai=ai)
         return jsonify(results=[_result_json(r, services) for r in results], notes=notes)
 
     @app.post("/api/watchlist")

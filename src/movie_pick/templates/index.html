@@ -129,6 +129,7 @@
   .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
   .chip { background: var(--chip); color: var(--chip-text); border-radius: 999px; padding: 2px 10px; font-size: .8rem; }
   .chip.mine { background: var(--good-soft); color: var(--good); font-weight: 600; }
+  .chip.source { background: transparent; border: 1px solid var(--chip); }
   .chip.score { background: var(--accent-soft); color: var(--accent); font-weight: 700; }
   .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
   .actions a.small { font-size: .85rem; padding: 5px 12px; border: 1px solid var(--line); border-radius: 8px; text-decoration: none; }
@@ -209,6 +210,14 @@
             <option value="similar">Similar to a title (TMDB)</option>
             <option value="suggest">By mood or request (AI)</option>
             <option value="similar_claude">Similar to a title (AI)</option>
+          </select>
+        </div>
+        <div id="ai-wrap" style="flex:0 1 170px" hidden>
+          <label for="ai">AI model</label>
+          <select id="ai">
+            <option value="both">Claude + Gemini</option>
+            <option value="claude">Claude</option>
+            <option value="gemini">Gemini</option>
           </select>
         </div>
         <div class="grow">
@@ -385,13 +394,31 @@ $("theme").addEventListener("click", () => {
 syncThemeButton();
 
 /* ---------- state ---------- */
+let aiChosen = false;  // the AI picker starts at MOVIE_PICK_PROVIDER unless a choice was saved
+try {
+  const saved = localStorage.getItem("ai");
+  if (["both", "claude", "gemini"].includes(saved)) { $("ai").value = saved; aiChosen = true; }
+} catch (_) {}
+$("ai").addEventListener("change", () => {
+  try { localStorage.setItem("ai", $("ai").value); } catch (_) {}
+  loadState().catch((e) => showError(e.message));
+});
+
 async function loadState() {
   const s = await api("GET", "/api/state");
   $("country").value = s.country || "";
 
   const missing = [];
-  const [aiKey, aiName] = s.provider === "gemini" ? ["gemini", "GEMINI_API_KEY"] : ["anthropic", "ANTHROPIC_API_KEY"];
-  if (!s.keys[aiKey]) missing.push(`${aiName} (only the AI modes need it; provider: ${s.provider})`);
+  if (!aiChosen) { $("ai").value = s.provider; aiChosen = true; }
+  const ai = $("ai").value;
+  if (ai === "both") {
+    if (!s.keys.anthropic && !s.keys.gemini) missing.push("ANTHROPIC_API_KEY and GEMINI_API_KEY (the AI modes need at least one)");
+    else if (!s.keys.anthropic) missing.push("ANTHROPIC_API_KEY (Claude + Gemini uses Gemini only until it is set)");
+    else if (!s.keys.gemini) missing.push("GEMINI_API_KEY (Claude + Gemini uses Claude only until it is set)");
+  } else {
+    const [aiKey, aiName] = ai === "gemini" ? ["gemini", "GEMINI_API_KEY"] : ["anthropic", "ANTHROPIC_API_KEY"];
+    if (!s.keys[aiKey]) missing.push(`${aiName} (only the AI modes need it; model: ${ai})`);
+  }
   if (!s.keys.tmdb) missing.push("TMDB_READ_TOKEN or TMDB_API_KEY (nothing can be looked up without it)");
   if (!s.keys.omdb) missing.push("OMDB_API_KEY (no IMDb / Rotten Tomatoes scores)");
   $("banner").hidden = missing.length === 0;
@@ -426,6 +453,7 @@ function updateFindForm() {
   $("text-label").textContent = mood ? "What are you in the mood for?" : (tv ? "Which show?" : "Which movie?");
   $("text").placeholder = mood ? "tense but not gory" : (tv ? "Severance" : "Parasite");
   $("go").textContent = tv ? "Find shows" : "Find movies";
+  $("ai-wrap").hidden = $("kind").value === "similar";
 }
 $("kind").addEventListener("change", updateFindForm);
 for (const r of document.querySelectorAll('input[name="media"]')) r.addEventListener("change", updateFindForm);
@@ -541,6 +569,13 @@ function renderResult(r) {
     } catch (e) { add.disabled = false; showError(e.message); }
   });
   const body = r.reason ? [el("p", { className: "reason", textContent: r.reason })] : [];
+  if (r.sources && r.sources.length) {
+    const both = r.sources.length > 1;
+    body.push(el("div", { className: "chips" }, el("span", {
+      className: "chip source" + (both ? " mine" : ""),
+      textContent: (both ? "★ Picked by " : "Picked by ") + r.sources.join(" + "),
+    })));
+  }
   return titleCard(r, { media, url: r.tmdb_url, actions: el("div", { className: "actions" }, add), body });
 }
 
@@ -684,7 +719,7 @@ $("suggest-form").addEventListener("submit", async (e) => {
   try {
     const data = await api("POST", "/api/suggest", {
       kind: $("kind").value, media: findMedia(), text: $("text").value, count: $("count").value,
-      any_service: $("any-service").checked,
+      any_service: $("any-service").checked, ai: $("ai").value,
       min_imdb: $("min-imdb").value, min_rt: $("min-rt").value,
     });
     if (!data.results.length) $("results").append(el("p", { className: "empty", textContent: "No matching suggestions." }));

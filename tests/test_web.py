@@ -78,10 +78,10 @@ def test_suggest_maps_results_and_passes_options(client, monkeypatch):
                                 "media": "movie", "tmdb_url": "https://www.themoviedb.org/movie/1",
                                 "year": 1995, "reason": "tense heist",
                                 "providers": ["Netflix"], "mine": ["Netflix"],
-                                "imdb": 8.3, "rt": 94}]
+                                "imdb": 8.3, "rt": 94, "sources": []}]
     assert seen == {"kind": "similar", "text": "Heat", "any_service": True, "count": 3,
                     "min_imdb": 7.5, "min_rt": None, "exclude": [],
-                    "media": "movie", "other_ratings": {}}
+                    "media": "movie", "other_ratings": {}, "ai": None}
 
 
 def test_similar_default_uses_tmdb_not_claude(client, monkeypatch):
