@@ -93,7 +93,25 @@ def _print_results(results: list[pipeline.Result], notes: list[str],
         print("No matching suggestions.")
     for i, r in enumerate(results, 1):
         where = ", ".join(r.providers) if r.providers else "not on subscription services"
-        line = f"{i}. {r.movie.title} ({r.movie.year or r.pick.year})\n"
+        line = f"{i}. {r.movie.title} ({r.movie.year or r.pick.year})"
+        info = r.info
+        if info and info.certification:
+            line += f" [{info.certification}]"
+        line += "\n"
+        facts = []
+        if info and info.genres:
+            facts.append(", ".join(info.genres[:3]))
+        if info and info.runtime:
+            facts.append(f"{info.runtime} min")
+        if info and info.seasons:
+            facts.append(f"{info.seasons} season{'s' if info.seasons != 1 else ''}")
+        if facts:
+            line += f"   {' | '.join(facts)}\n"
+        if info and info.directors:
+            label = "Created by" if r.movie.media == "tv" else "Director"
+            line += f"   {label}: {', '.join(info.directors)}\n"
+        if info and info.cast:
+            line += f"   Cast: {', '.join(info.cast[:4])}\n"
         if r.pick.reason:
             line += f"   {r.pick.reason}\n"
         line += f"   Streaming: {where}"
