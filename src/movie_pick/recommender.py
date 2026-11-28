@@ -12,6 +12,10 @@ DEFAULT_MODEL = "claude-sonnet-5-5"
 # missing or has no free quota on your account.
 DEFAULT_GEMINI_MODEL = "gemini-flash-latest"
 PROVIDERS = ("claude", "gemini")
+# Server-side refusal fallback: if the requested model declines for policy reasons, the API
+# re-runs the same request on a fallback model inside the same call. "default" lets the server
+# pick the fallback per refusal category; on a model without fallbacks it is a no-op.
+FALLBACK_BETA = "server-side-fallback-2026-07-01"
 
 PICKS_SCHEMA = {
     "type": "object",
@@ -86,8 +90,10 @@ def _call_claude(user_prompt: str, client=None) -> str:
     model = os.environ.get("MOVIE_PICK_MODEL", DEFAULT_MODEL)
     try:
         client = client or anthropic.Anthropic()
-        response = client.messages.create(
+        response = client.beta.messages.create(
             model=model,
+            betas=[FALLBACK_BETA],
+            fallbacks="default",
             max_tokens=8000,
             system=prompts.SYSTEM_PROMPT,
             messages=[{"role": "user", "content": user_prompt}],
@@ -105,6 +111,7 @@ def _call_claude(user_prompt: str, client=None) -> str:
         raise RecommenderError(f"Could not call Claude: {e}. Is ANTHROPIC_API_KEY set?") from e
 
     if response.stop_reason == "refusal":
+        # Only reached when the fallback model declined too.
         raise RecommenderError("Claude declined this request. Try rephrasing it.")
     if response.stop_reason == "max_tokens":
         raise RecommenderError("Claude's reply was cut off. Try asking for fewer movies.")

@@ -21,7 +21,7 @@ def fake_client(text, stop_reason="end_turn"):
             stop_reason=stop_reason, content=[SimpleNamespace(type="text", text=text)]
         )
 
-    client = SimpleNamespace(messages=SimpleNamespace(create=create))
+    client = SimpleNamespace(beta=SimpleNamespace(messages=SimpleNamespace(create=create)))
     client.calls = calls
     return client
 
@@ -60,6 +60,25 @@ def test_similar_excludes_the_named_title():
     client = fake_client(reply(("Parasite", 2019), ("Heat", 1995)))
     picks = recommender.similar("Parasite", {}, client=client)
     assert [p.title for p in picks] == ["Heat"]
+
+
+def test_claude_request_opts_into_server_side_fallback():
+    client = fake_client(reply(("Heat", 1995)))
+    recommender.suggest("x", {}, client=client)
+    sent = client.calls[0]
+    assert sent["fallbacks"] == "default"
+    assert recommender.FALLBACK_BETA in sent["betas"]
+
+
+def test_fallback_block_in_reply_is_ignored():
+    """When a fallback ran, the reply also holds a 'fallback' block; only text is parsed."""
+    def create(**kwargs):
+        return SimpleNamespace(stop_reason="end_turn", content=[
+            SimpleNamespace(type="fallback"),
+            SimpleNamespace(type="text", text=reply(("Heat", 1995))),
+        ])
+    client = SimpleNamespace(beta=SimpleNamespace(messages=SimpleNamespace(create=create)))
+    assert [p.title for p in recommender.suggest("x", {}, client=client)] == ["Heat"]
 
 
 def test_refusal_and_truncation_raise():

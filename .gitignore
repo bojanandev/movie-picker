@@ -4,3 +4,7 @@ data/
 __pycache__/
 *.egg-info/
 API/
+.pytest_cache/
+*.pyc
+.claude/settings.local.json
+data.backup/
