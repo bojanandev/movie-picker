@@ -11,3 +11,5 @@
   - Notes: TMDB has parallel TV endpoints (`/search/tv`, `/tv/{id}`, `/tv/{id}/recommendations`, watch providers and external ids via `append_to_response`). OMDb returns IMDb/RT data for series too. Needs a `kind` (movie or show) on watchlist items and ratings, a movie/show switch in the CLI and web page, and TMDB links under `/tv/{id}`. Decide whether shows are separate commands or a `--shows` flag.
 
 - [ ] **Work on the design** of the web UI (`templates/index.html`): layout, typography, colours and overall look and feel.
+
+- [ ] **Move data storage to SQLite** in a user data folder outside the repo (e.g. `%APPDATA%\movie-picker`), instead of JSON files in `data/`. Include a one-time migration of the existing JSON files (ratings, TV ratings, watchlist, services, config).
