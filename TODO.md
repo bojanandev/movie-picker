@@ -21,3 +21,16 @@
   - Open question: can the page call TMDB/OMDb directly, and how to handle those API keys safely.
 
 - [x] **Move data storage to SQLite** in a user data folder outside the repo (e.g. `%APPDATA%\movie-picker`), instead of JSON files in `data/`. Include a one-time migration of the existing JSON files (ratings, TV ratings, watchlist, services, config).
+
+- [ ] **Easier rating**, since suggestions improve with more ratings.
+  - A quick "rate what you've seen" screen (swipe or one-click stars through popular titles), and/or importing ratings from IMDb or Letterboxd CSV exports.
+
+- [ ] **Mark as watched** from the watchlist: move a title to watched and rate it in one step.
+
+- [ ] **"Not interested"** button to dismiss a suggestion so it doesn't come back (store dismissed titles and exclude them from future suggestions).
+
+- [ ] **Mood and quick filters** for suggestions: runtime under 2 hours, genre, family-friendly age rating, "only on my services".
+
+- [ ] **Availability alerts**: a notice when a watchlist title becomes available on one of your services (check TMDB watch providers on start or on a schedule).
+
+- [ ] **Backup and export** of the SQLite data (e.g. a CLI command and a Settings button to export to JSON/CSV and restore).
