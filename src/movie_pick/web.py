@@ -132,7 +132,7 @@ def create_app() -> Flask:
     @api
     def rate():
         data = _body()
-        rating = _number(data, "rating", int)
+        rating = _number(data, "rating", float)
         if rating is None:
             raise ValueError("rating is required")
         store.set_rating(_text(data, "title"), rating, _media(data))
@@ -255,7 +255,7 @@ def create_app() -> Flask:
     @api
     def watch_done():
         data = _body()
-        rating = _number(data, "rating", int)
+        rating = _number(data, "rating", float)
         if rating is None:
             raise ValueError("rating is required")
         store.mark_watched(_text(data, "title"), rating, _media(data))

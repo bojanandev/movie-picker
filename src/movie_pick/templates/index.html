@@ -163,10 +163,16 @@
   .qr-card h3 { font: 700 1.35rem/1.25 Georgia, "Times New Roman", serif; }
   .qr-card h3 a { text-decoration: none; }
   .qr-card .overview { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
-  .qr-stars { display: flex; gap: 6px; margin-top: 16px; flex-wrap: wrap; }
-  .qr-stars button { font-size: 1.05rem; padding: 8px 12px; min-width: 52px; }
-  .qr-stars button .stars { letter-spacing: 1px; }
-  .qr-stars button:hover, .qr-stars button:focus-visible { border-color: var(--accent); color: var(--accent); }
+  /* Half-star picker: each star has a left (x.5) and right (x) button over it */
+  .picker { display: flex; align-items: center; gap: 2px; margin-top: 14px; }
+  .pstar { position: relative; font-size: 2.3rem; line-height: 1.1; color: var(--line); user-select: none; }
+  .pstar[data-fill="full"] { color: var(--accent); }
+  .pstar[data-fill="half"] { color: transparent; -webkit-background-clip: text; background-clip: text;
+                             background-image: linear-gradient(90deg, var(--accent) 50%, var(--line) 50%); }
+  .pstar button { position: absolute; top: 0; bottom: 0; width: 50%; padding: 0; border: 0; border-radius: 0;
+                  background: transparent; cursor: pointer; }
+  .pstar button.l { left: 0; } .pstar button.r { right: 0; }
+  .plabel { margin-left: 12px; color: var(--muted); min-width: 3em; font-variant-numeric: tabular-nums; }
   .qr-foot { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
   .qr-foot .muted { font-size: .85rem; }
   kbd { font: .75rem ui-monospace, monospace; border: 1px solid var(--line); border-bottom-width: 2px;
@@ -298,7 +304,7 @@
         <button type="button" id="qr-skip" class="small">Haven't seen</button>
         <button type="button" id="qr-undo" class="small" disabled>Undo</button>
         <span class="muted" id="qr-count"></span>
-        <span class="muted" style="margin-left:auto">Keys: <kbd>1</kbd>–<kbd>5</kbd> rate, <kbd>S</kbd> skip, <kbd>U</kbd> undo</span>
+        <span class="muted" style="margin-left:auto">Keys: <kbd>1</kbd>–<kbd>5</kbd> rate, <kbd>Shift</kbd>+<kbd>4</kbd> = 3½, <kbd>S</kbd> skip, <kbd>U</kbd> undo</span>
       </div>
     </div>
     <div class="split">
@@ -310,8 +316,7 @@
         <div><label for="rate-title">Title</label>
           <input type="text" id="rate-title" required placeholder="Inception" autocomplete="off"></div>
         <div><label for="rate-value">Rating</label>
-          <select id="rate-value"><option value="5">★★★★★ 5</option><option value="4">★★★★ 4</option>
-            <option value="3">★★★ 3</option><option value="2">★★ 2</option><option value="1">★ 1</option></select></div>
+          <select id="rate-value"></select></div>
         <button type="submit" class="primary">Save rating</button>
       </form>
       <div class="panel stack" id="import-panel">
@@ -611,10 +616,49 @@ function renderResult(r) {
   return titleCard(r, { media, url: r.tmdb_url, actions: el("div", { className: "actions" }, add), body });
 }
 
+/* ---------- star helpers (ratings are 0.5-5 in half stars) ---------- */
+const fmtRating = (v) => (Number(v) % 1 ? `${Math.floor(v) || ""}½` : String(Number(v)));
+function starText(v) {
+  const full = Math.floor(v), half = v % 1 ? 1 : 0;
+  return "★".repeat(full) + (half ? "½" : "") + "☆".repeat(5 - full - half);
+}
+function ratingSelect(select) {
+  for (let v = 5; v >= 0.5; v -= 0.5) select.append(el("option", { value: String(v), textContent: `${starText(v)}  ${fmtRating(v)}` }));
+  return select;
+}
+// Five stars; the left half of a star gives x.5, the right half x. Hover shows the value.
+function starPicker(onPick) {
+  const wrap = el("div", { className: "picker", role: "group" });
+  wrap.setAttribute("aria-label", "Your rating");
+  const label = el("span", { className: "plabel" });
+  const stars = [];
+  const paint = (v) => {
+    stars.forEach((s, i) => { s.dataset.fill = v >= i + 1 ? "full" : v >= i + 0.5 ? "half" : "none"; });
+    label.textContent = v ? fmtRating(v) : "";
+  };
+  for (let i = 0; i < 5; i++) {
+    const star = el("span", { className: "pstar", textContent: "★" });
+    for (const v of [i + 0.5, i + 1]) {
+      const b = el("button", { type: "button", className: v % 1 ? "l" : "r", title: fmtRating(v) });
+      b.setAttribute("aria-label", `${v} out of 5`);
+      b.addEventListener("mouseenter", () => paint(v));
+      b.addEventListener("focus", () => paint(v));
+      b.addEventListener("blur", () => paint(0));
+      b.addEventListener("click", () => onPick(v));
+      star.append(b);
+    }
+    stars.push(star); wrap.append(star);
+  }
+  wrap.addEventListener("mouseleave", () => paint(0));
+  wrap.append(label);
+  paint(0);
+  return wrap;
+}
+ratingSelect($("rate-value"));
+
 /* ---------- watchlist ---------- */
 function askRating(actions, item) {
-  const select = el("select");
-  for (const n of [5, 4, 3, 2, 1]) select.append(el("option", { value: String(n), textContent: "★".repeat(n) + ` ${n}` }));
+  const select = ratingSelect(el("select"));
   select.setAttribute("aria-label", `Rating for ${item.title}`);
   const save = el("button", { type: "button", className: "small primary", textContent: "Save rating" });
   const cancel = el("button", { type: "button", className: "small", textContent: "Cancel" });
@@ -686,7 +730,7 @@ function renderRatings() {
   for (const [title, value, media] of shown) {
     const name = el("span", { textContent: title });
     if (media === "tv") name.append(el("span", { className: "badge tv", textContent: "TV" }));
-    const stars = el("span", { className: "stars", textContent: "★".repeat(value) + "☆".repeat(5 - value) });
+    const stars = el("span", { className: "stars", textContent: starText(value) });
     stars.setAttribute("aria-label", `${value} out of 5`);
     const btn = el("button", { type: "button", className: "x", textContent: "×" });
     btn.setAttribute("aria-label", `Remove rating for ${title}`);
@@ -743,16 +787,7 @@ function qrRender() {
   const info = el("div", {}, el("h3", {}, safeLink(c.tmdb_url, TMDB_RE, c.title), " ",
     ...(c.year ? [el("span", { className: "year", textContent: `(${c.year})` })] : [])));
   if (c.overview) info.append(el("p", { className: "overview", textContent: c.overview }));
-  const stars = el("div", { className: "qr-stars", role: "group" });
-  stars.setAttribute("aria-label", "Your rating");
-  for (const n of [1, 2, 3, 4, 5]) {
-    const b = el("button", { type: "button" }, el("span", { className: "stars", textContent: "★".repeat(n) }));
-    b.setAttribute("aria-label", `${n} out of 5`);
-    b.title = `${n} (key ${n})`;
-    b.addEventListener("click", () => qrRate(n));
-    stars.append(b);
-  }
-  info.append(stars);
+  info.append(starPicker(qrRate));
   box.append(el("div", { className: "qr-card" }, poster(c), info));
 }
 
@@ -801,7 +836,8 @@ document.addEventListener("keydown", (e) => {
   if ($("tab-ratings").hidden || e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.target.closest && e.target.closest("input, select, textarea, [contenteditable]")) return;
   const k = e.key.toLowerCase();
-  if (/^[1-5]$/.test(k) && qrCurrent()) { e.preventDefault(); qrRate(Number(k)); }
+  const digit = /^(Digit|Numpad)([1-5])$/.exec(e.code);  // e.code, so Shift+4 is still "4"
+  if (digit && qrCurrent()) { e.preventDefault(); qrRate(Number(digit[2]) - (e.shiftKey ? 0.5 : 0)); }
   else if (k === "s" && qrCurrent()) { e.preventDefault(); qrSkip(); }
   else if (k === "u" && qrLast) { e.preventDefault(); qrUndo(); }
 });
@@ -836,9 +872,9 @@ $("import-file").addEventListener("change", async () => {
     for (const r of data.rows.slice(0, 500)) {
       const name = el("span", { textContent: r.title + (r.year ? ` (${r.year})` : "") });
       if (r.media === "tv") name.append(el("span", { className: "badge tv", textContent: "TV" }));
-      const now = r.current !== null && r.current !== r.rating ? ` (now ${r.current})` : "";
+      const now = r.current !== null && r.current !== r.rating ? ` (now ${fmtRating(r.current)})` : "";
       const right = el("span", { className: "muted", textContent: `${r.original} → ` },
-        el("span", { className: "stars", textContent: "★".repeat(r.rating) }), now);
+        el("span", { className: "stars", textContent: starText(r.rating) }), now);
       ul.append(el("li", {}, name, right));
     }
     if (data.rows.length > 500) ul.append(el("li", { className: "muted", textContent: `…and ${data.rows.length - 500} more` }));

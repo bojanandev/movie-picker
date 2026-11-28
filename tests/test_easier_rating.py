@@ -26,18 +26,19 @@ IMDB = (
 
 
 # ---- importer ----
-@pytest.mark.parametrize("points,expected", [(1, 1), (2, 1), (3, 2), (5, 3), (6, 3), (7, 4),
-                                             (8, 4), (9, 5), (10, 5)])
-def test_stars_rounds_half_up(points, expected):
+@pytest.mark.parametrize("points,expected", [(1, 0.5), (2, 1), (3, 1.5), (5, 2.5), (6, 3),
+                                             (7, 3.5), (8, 4), (9, 4.5), (10, 5)])
+def test_stars_halves_imdb_points(points, expected):
     assert importer.stars(points) == expected
+    assert type(importer.stars(points)) is (int if expected == int(expected) else float)
 
 
 def test_parse_letterboxd():
     p = importer.parse(LETTERBOXD)
     assert p.source == "letterboxd" and p.skipped == 1
     assert [(r.title, r.year, r.rating, r.media) for r in p.rows] == [
-        ("Inception", 2010, 5, "movie"), ("Cats", 2019, 1, "movie"),
-        ("Crouching Tiger, Hidden Dragon", 2000, 4, "movie")]
+        ("Inception", 2010, 4.5, "movie"), ("Cats", 2019, 0.5, "movie"),
+        ("Crouching Tiger, Hidden Dragon", 2000, 3.5, "movie")]
     assert p.rows[0].original == "4.5"
 
 
@@ -45,7 +46,7 @@ def test_parse_imdb_keeps_movies_and_series_only():
     p = importer.parse(IMDB)
     assert p.source == "imdb" and p.skipped == 1  # the episode
     assert [(r.title, r.rating, r.media) for r in p.rows] == [
-        ("Heat", 5, "movie"), ("The Wire", 4, "tv"), ("Bad", 1, "movie"), ("Chernobyl", 3, "tv")]
+        ("Heat", 5, "movie"), ("The Wire", 3.5, "tv"), ("Bad", 0.5, "movie"), ("Chernobyl", 3, "tv")]
     assert p.rows[0].original == "10/10"
 
 
@@ -86,17 +87,67 @@ def test_skips_roundtrip_per_media():
     assert store.remove_skip("Cats") is True and store.get_skips() == []
 
 
-def test_older_database_gets_skips_table(tmp_path):
+OLD_SCHEMA = """
+CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE ratings (
+    media  TEXT NOT NULL CHECK (media IN ('movie', 'tv')),
+    title  TEXT NOT NULL,
+    rating INTEGER NOT NULL CHECK (rating BETWEEN 1 AND 5),
+    PRIMARY KEY (media, title)
+);
+INSERT INTO meta VALUES ('schema_version', '1');
+INSERT INTO ratings VALUES ('movie', 'Heat', 5);
+INSERT INTO ratings VALUES ('tv', 'The Wire', 4);
+"""
+
+
+def test_older_database_is_upgraded_with_backup():
     path = store.db_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(path)  # a database made before rate_skips existed
-    conn.executescript(store.SCHEMA.split("CREATE TABLE IF NOT EXISTS rate_skips")[0])
-    conn.execute("INSERT INTO ratings VALUES ('movie', 'Heat', 5)")
-    conn.commit()
+    conn = sqlite3.connect(path)  # whole stars only, and no rate_skips table yet
+    conn.executescript(OLD_SCHEMA)
     conn.close()
     store._schema_checked.discard(str(path))
+
+    store.set_rating("Up", 3.5)
     store.add_skip("Cats")
-    assert store.get_skips() == ["Cats"] and store.get_ratings() == {"Heat": 5}
+    assert store.get_ratings() == {"Heat": 5, "Up": 3.5}
+    assert store.get_ratings("tv") == {"The Wire": 4}
+    assert store.get_skips() == ["Cats"]
+    backup = path.with_name(path.name + ".before-half-stars")
+    old = sqlite3.connect(backup)
+    assert old.execute("SELECT count(*) FROM ratings").fetchone()[0] == 2
+    old.close()
+    conn = sqlite3.connect(path)
+    assert conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()[0] == "2"
+    with pytest.raises(sqlite3.IntegrityError):  # the database itself rejects 3.3
+        conn.execute("INSERT INTO ratings VALUES ('movie', 'X', 3.3)")
+    conn.close()
+
+
+@pytest.mark.parametrize("value,expected", [(4, 4), ("4", 4), (3.5, 3.5), ("0.5", 0.5), (5.0, 5)])
+def test_check_rating_accepts_half_stars(value, expected):
+    result = store.check_rating(value)
+    assert result == expected and type(result) is type(expected)
+
+
+@pytest.mark.parametrize("value", [0, 0.25, 3.3, 5.5, "abc", None, True, "nan", "inf"])
+def test_check_rating_rejects(value):
+    with pytest.raises(ValueError):
+        store.check_rating(value)
+
+
+def test_half_stars_through_cli_and_web(capsys):
+    assert cli.main(["rate", "Heat", "3.5"]) == 0
+    assert "Heat = 3.5/5" in capsys.readouterr().out
+    assert cli.main(["rate", "Heat", "3.3"]) == 2
+    web = create_app().test_client()
+    assert post(web, "/api/rate", {"title": "Up", "rating": "4.5"}).status_code == 200
+    assert post(web, "/api/rate", {"title": "Up", "rating": 4.2}).status_code == 400
+    assert web.get("/api/state").get_json()["ratings"] == {"Heat": 3.5, "Up": 4.5}
+    store.add_to_watchlist("Jaws")
+    assert post(web, "/api/watchlist/watched", {"title": "Jaws", "rating": 2.5}).status_code == 200
+    assert store.get_ratings()["Jaws"] == 2.5
 
 
 # ---- tmdb + pipeline ----
@@ -193,8 +244,8 @@ def test_web_import_preview_then_apply(client):
     res = post(client, "/api/import", {"csv": IMDB}).get_json()
     assert res["movie"] == {"added": 1, "updated": 0, "kept": 1}
     assert res["tv"] == {"added": 2, "updated": 0, "kept": 0}
-    assert store.get_ratings() == {"Heat": 2, "Bad": 1}
-    assert store.get_ratings("tv") == {"The Wire": 4, "Chernobyl": 3}
+    assert store.get_ratings() == {"Heat": 2, "Bad": 0.5}
+    assert store.get_ratings("tv") == {"The Wire": 3.5, "Chernobyl": 3}
 
     res = post(client, "/api/import", {"csv": IMDB, "overwrite": True}).get_json()
     assert res["movie"]["updated"] == 1 and store.get_ratings()["Heat"] == 5
@@ -216,7 +267,7 @@ def test_cli_import_dry_run_then_real(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "Letterboxd export: 3 rated title(s), 1 row(s) skipped." in out
     assert "Movies: 3 added, 0 updated, 0 kept" in out
-    assert store.get_ratings()["Inception"] == 5
+    assert store.get_ratings()["Inception"] == 4.5
 
 
 def test_cli_import_errors(tmp_path, capsys):
@@ -232,10 +283,10 @@ def test_cli_quickrate(monkeypatch, capsys):
         return [(Movie(1, "Heat", 1995), Info()), (Movie(2, "Cats", 2019), Info()),
                 (Movie(3, "Up", 2009), Info()), (Movie(4, "Jaws", 1975), Info())], 2
     monkeypatch.setattr(pipeline, "rate_queue", fake_queue)
-    answers = iter(["5", "s", "x", "3", "q"])
+    answers = iter(["5", "s", "x", "3,5", "q"])
     monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
     assert cli.main(["quickrate"]) == 0
-    assert store.get_ratings() == {"Heat": 5, "Up": 3}
+    assert store.get_ratings() == {"Heat": 5, "Up": 3.5}
     assert store.get_skips() == ["Cats"]
     out = capsys.readouterr().out
-    assert "Type 1-5, s or q." in out and "Rated 2 title(s)." in out
+    assert "Type a rating from 0.5 to 5, s or q." in out and "Rated 2 title(s)." in out

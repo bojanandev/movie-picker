@@ -36,7 +36,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     r = sub.add_parser("rate", help="rate a movie (or a show with --tv) 1-5")
     r.add_argument("title")
-    r.add_argument("rating", type=int)
+    r.add_argument("rating", help="0.5 to 5, half stars allowed (e.g. 3.5)")
     _tv_flag(r, "rate a TV show")
 
     rs = sub.add_parser("ratings", help="list your ratings")
@@ -82,7 +82,7 @@ def build_parser() -> argparse.ArgumentParser:
     _tv_flag(wl, "with add/remove/watched: the title is a TV show; with list: only shows")
     wl.add_argument("action", choices=["add", "remove", "list", "watched"])
     wl.add_argument("title", nargs="?")
-    wl.add_argument("rating", nargs="?", type=int, help="with 'watched': your 1-5 rating")
+    wl.add_argument("rating", nargs="?", help="with 'watched': your rating, 0.5-5")
     wl.add_argument("--year", type=int, help="with 'add': release year, helps matching")
     wl.add_argument("--check", action="store_true",
                     help="with 'list': also show streaming services and scores")
@@ -166,12 +166,12 @@ def _watchlist(args) -> int:
             print("Error: usage: movie-pick watchlist watched \"Title\" RATING", file=sys.stderr)
             return 2
         store.mark_watched(args.title, args.rating, media)
-        print(f"Marked watched and rated {args.rating}/5: {args.title}")
+        print(f"Marked watched and rated {store.check_rating(args.rating)}/5: {args.title}")
     return 0
 
 
 def _quickrate(media: str) -> int:
-    print("Rate 1-5, Enter or s = haven't seen, q = quit.")
+    print("Rate 0.5-5 (e.g. 4 or 3.5), Enter or s = haven't seen, q = quit.")
     rated, page = 0, 1
     while page is not None:
         exclude = [*store.get_ratings(media), *store.get_skips(media),
@@ -184,14 +184,15 @@ def _quickrate(media: str) -> int:
                     answer = input(f"{movie.title}{year}: ").strip().lower()
                 except EOFError:
                     answer = "q"
-                if answer in ("1", "2", "3", "4", "5"):
-                    store.set_rating(movie.title, int(answer), media)
-                    rated += 1
-                elif answer in ("", "s"):
+                if answer in ("", "s"):
                     store.add_skip(movie.title, media)
                 elif answer != "q":
-                    print("  Type 1-5, s or q.")
-                    continue
+                    try:
+                        store.set_rating(movie.title, answer.replace(",", "."), media)
+                    except ValueError:
+                        print("  Type a rating from 0.5 to 5, s or q.")
+                        continue
+                    rated += 1
                 break
             if answer == "q":
                 page = None
@@ -234,7 +235,7 @@ def main(argv: list[str] | None = None) -> int:
         media = _media(args)
         if args.cmd == "rate":
             store.set_rating(args.title, args.rating, media)
-            print(f"Saved: {args.title} = {args.rating}/5")
+            print(f"Saved: {args.title} = {store.check_rating(args.rating)}/5")
         elif args.cmd == "ratings":
             ratings = store.get_ratings(media)
             if not ratings:

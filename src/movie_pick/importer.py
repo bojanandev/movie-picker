@@ -4,8 +4,8 @@ Letterboxd: Settings > Data > Export your data, then `ratings.csv` from the zip
 (columns Date, Name, Year, Letterboxd URI, Rating; 0.5-5 in half stars; movies only).
 IMDb: Your ratings > Export (columns Const, Your Rating, Title, Title Type, Year, ...; 1-10).
 
-Both scales go through the same rule: points out of 10, halved, rounded half up
-(Letterboxd 3.5 = 7/10 = 4 stars; IMDb 9 = 5 stars, 1 = 1 star). Nothing is saved here.
+Both map exactly onto the app's 0.5-5 half-star scale: Letterboxd as is, IMDb points
+halved (9/10 = 4.5 stars, 1/10 = 0.5). Nothing is saved here.
 """
 import csv
 import io
@@ -21,7 +21,7 @@ _IMDB_MEDIA = {"movie": "movie", "tvmovie": "movie", "tvseries": "tv", "tvminise
 class Row:
     title: str
     year: int | None
-    rating: int        # 1-5
+    rating: int | float  # 0.5-5 in half stars (int when whole)
     original: str      # the rating as written in the file, e.g. "3.5" or "7/10"
     media: str = "movie"
 
@@ -33,9 +33,10 @@ class Parsed:
     skipped: int             # unrated rows and types we don't keep (episodes, shorts, games)
 
 
-def stars(out_of_ten: float) -> int:
-    """1-10 points to 1-5 stars, halves rounded up."""
-    return max(1, min(5, int(out_of_ten / 2 + 0.5)))
+def stars(out_of_ten: float) -> int | float:
+    """1-10 points to 0.5-5 stars (nearest half star; whole numbers as int)."""
+    half_stars = max(1, min(10, int(out_of_ten + 0.5)))
+    return half_stars // 2 if half_stars % 2 == 0 else half_stars / 2
 
 
 def _year(value: str) -> int | None:
