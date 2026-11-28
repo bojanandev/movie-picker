@@ -103,7 +103,8 @@ def test_details_returns_flatrate_for_country_and_imdb_id(monkeypatch):
     c = tmdb_client(handler, monkeypatch)
     assert c.details(1, "nl") == (["Netflix"], "tt0113277")
     assert c.details(1, "FR") == ([], "tt0113277")
-    assert seen["params"]["append_to_response"] == "external_ids,watch/providers"
+    assert seen["params"]["append_to_response"] == (
+        "external_ids,watch/providers,credits,videos,release_dates")
 
 
 def test_tmdb_non_json_reply_is_clean_error(monkeypatch):

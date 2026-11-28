@@ -47,6 +47,18 @@ def _media(data: dict) -> str:
     return media
 
 
+def _info_json(info) -> dict:
+    if info is None:
+        return {}
+    return {
+        "poster": info.poster, "backdrop": info.backdrop, "overview": info.overview,
+        "genres": info.genres, "runtime": info.runtime, "seasons": info.seasons,
+        "directors": info.directors, "cast": info.cast,
+        "certification": info.certification,
+        "certification_country": info.certification_country, "trailer": info.trailer,
+    }
+
+
 def _result_json(r: pipeline.Result, services: list[str]) -> dict:
     return {
         "title": r.movie.title,
@@ -59,6 +71,7 @@ def _result_json(r: pipeline.Result, services: list[str]) -> dict:
         "mine": [p for p in r.providers if pipeline.on_service([p], services)],
         "imdb": r.scores.imdb if r.scores else None,
         "rt": r.scores.rt if r.scores else None,
+        **_info_json(r.info),
     }
 
 

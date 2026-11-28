@@ -1,12 +1,14 @@
 """TMDB client: verify that a movie or TV show exists and see where it streams."""
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import httpx
 
 BASE_URL = "https://api.themoviedb.org/3"
 SITE_URL = "https://www.themoviedb.org"
+IMAGE_URL = "https://image.tmdb.org/t/p"
+YOUTUBE_URL = "https://www.youtube.com/watch?v="
 MEDIA = ("movie", "tv")
 
 # TMDB names the same fields differently for movies and TV shows.
@@ -37,6 +39,85 @@ class Movie:
     @property
     def url(self) -> str:
         return f"{SITE_URL}/{self.media}/{int(self.id)}"
+
+
+@dataclass
+class Info:
+    """Extra TMDB facts for display only (never used for filtering)."""
+    poster: str | None = None        # full image URL (w342)
+    backdrop: str | None = None      # full image URL (w780)
+    overview: str = ""
+    genres: list[str] = field(default_factory=list)
+    runtime: int | None = None       # minutes (movies)
+    seasons: int | None = None       # number of seasons (TV)
+    directors: list[str] = field(default_factory=list)  # movies: directors; TV: creators
+    cast: list[str] = field(default_factory=list)       # top billed, at most 5
+    certification: str | None = None  # age rating, e.g. "12" or "PG-13"
+    certification_country: str | None = None
+    trailer: str | None = None       # YouTube URL
+
+
+def _image(path, size: str) -> str | None:
+    if isinstance(path, str) and re.fullmatch(r"/[A-Za-z0-9_\-]+\.(jpg|jpeg|png|webp)", path):
+        return f"{IMAGE_URL}/{size}{path}"
+    return None
+
+
+def _certifications(data: dict, media: str) -> dict[str, str]:
+    """Country code -> age rating, from release_dates (movies) or content_ratings (TV)."""
+    out = {}
+    if media == "tv":
+        for row in (data.get("content_ratings") or {}).get("results", []):
+            if row.get("rating"):
+                out.setdefault(row.get("iso_3166_1", ""), row["rating"])
+        return out
+    for row in (data.get("release_dates") or {}).get("results", []):
+        dates = row.get("release_dates", [])
+        # Prefer the theatrical release (type 3), then any non-empty one.
+        ordered = sorted(dates, key=lambda d: d.get("type") != 3)
+        for d in ordered:
+            if d.get("certification"):
+                out.setdefault(row.get("iso_3166_1", ""), d["certification"].strip())
+                break
+    return out
+
+
+def _trailer(data: dict) -> str | None:
+    videos = (data.get("videos") or {}).get("results", [])
+    picks = [v for v in videos if v.get("site") == "YouTube"
+             and re.fullmatch(r"[A-Za-z0-9_\-]{6,20}", v.get("key") or "")]
+    picks.sort(key=lambda v: (v.get("type") != "Trailer", not v.get("official", False)))
+    return YOUTUBE_URL + picks[0]["key"] if picks else None
+
+
+def parse_info(data: dict, media: str, country: str) -> Info:
+    credits = data.get("credits") or {}
+    if media == "tv":
+        directors = [c["name"] for c in data.get("created_by", []) if c.get("name")]
+    else:
+        directors = [c["name"] for c in credits.get("crew", [])
+                     if c.get("job") == "Director" and c.get("name")]
+    cast = [c["name"] for c in sorted(credits.get("cast", []), key=lambda c: c.get("order", 99))
+            if c.get("name")][:5]
+    runtime = data.get("runtime") if media == "movie" else None
+    if media == "tv" and not runtime and data.get("episode_run_time"):
+        runtime = data["episode_run_time"][0]
+    certs = _certifications(data, media)
+    country = country.upper()
+    cert_country = country if country in certs else ("US" if "US" in certs else None)
+    return Info(
+        poster=_image(data.get("poster_path"), "w342"),
+        backdrop=_image(data.get("backdrop_path"), "w780"),
+        overview=data.get("overview") or "",
+        genres=[g["name"] for g in data.get("genres", []) if g.get("name")],
+        runtime=runtime if isinstance(runtime, int) and runtime > 0 else None,
+        seasons=data.get("number_of_seasons") if media == "tv" else None,
+        directors=list(dict.fromkeys(directors))[:3],
+        cast=cast,
+        certification=certs.get(cert_country) if cert_country else None,
+        certification_country=cert_country,
+        trailer=_trailer(data),
+    )
 
 
 def normalize(text: str) -> str:
@@ -118,9 +199,18 @@ class TmdbClient:
 
     def details(self, movie_id: int, country: str) -> tuple[list[str], str | None]:
         """One call: (subscription streaming services in a country, IMDb id)."""
+        providers, imdb_id, _ = self.details_full(movie_id, country)
+        return providers, imdb_id
+
+    def details_full(self, movie_id: int, country: str) -> tuple[list[str], str | None, Info]:
+        """One call: streaming services in a country, IMDb id, and display Info
+        (poster, director/creators, cast, genres, runtime, age rating, trailer)."""
+        ratings = "content_ratings" if self.media == "tv" else "release_dates"
         data = self._get(
-            f"/{self.media}/{movie_id}", append_to_response="external_ids,watch/providers"
+            f"/{self.media}/{movie_id}",
+            append_to_response=f"external_ids,watch/providers,credits,videos,{ratings}",
         )
         imdb_id = (data.get("external_ids") or {}).get("imdb_id") or None
         region = (data.get("watch/providers") or {}).get("results", {}).get(country.upper(), {})
-        return [p["provider_name"] for p in region.get("flatrate", [])], imdb_id
+        providers = [p["provider_name"] for p in region.get("flatrate", [])]
+        return providers, imdb_id, parse_info(data, self.media, country)

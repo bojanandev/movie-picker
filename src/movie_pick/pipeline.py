@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 from . import recommender
 from .omdb import OmdbClient, OmdbError, Scores
-from .tmdb import Movie, TmdbClient, TmdbError, check_media, normalize
+from .tmdb import Info, Movie, TmdbClient, TmdbError, check_media, normalize
 
 OVER_GENERATE = 3  # ask Claude for count * 3 candidates, since filtering removes some
 
@@ -23,6 +23,17 @@ class Result:
     movie: Movie
     providers: list[str]
     scores: Scores | None = None
+    info: Info | None = None  # poster, director, cast etc. (display only)
+
+
+def _details(tmdb, movie_id, country):
+    """(providers, imdb_id, Info) in one TMDB call. Clients without details_full
+    (simple test fakes) get an empty Info."""
+    full = getattr(tmdb, "details_full", None)
+    if full is not None:
+        return full(movie_id, country)
+    providers, imdb_id = tmdb.details(movie_id, country)
+    return providers, imdb_id, Info()
 
 
 def on_service(providers: list[str], services: list[str]) -> bool:
@@ -109,7 +120,7 @@ def _collect(entries, tmdb, omdb, services, country, any_service, count, min_imd
         if normalize(movie.title) in excluded:
             on_list += 1
             continue
-        providers, imdb_id = tmdb.details(movie.id, country)
+        providers, imdb_id, info = _details(tmdb, movie.id, country)
         if not any_service and not on_service(providers, services):
             off_service += 1
             continue
@@ -125,7 +136,7 @@ def _collect(entries, tmdb, omdb, services, country, any_service, count, min_imd
         if not passes(scores, min_imdb, min_rt):
             low_score += 1
             continue
-        results.append(Result(pick, movie, providers, scores))
+        results.append(Result(pick, movie, providers, scores, info))
         if len(results) == count:
             break
 
@@ -215,7 +226,7 @@ def watchlist_status(items, country, tmdb_client=None, omdb_client=None):
             if movie is None:
                 notes.append(f"'{title}' was not found on TMDB.")
                 continue
-            providers, imdb_id = tmdb.details(movie.id, country)
+            providers, imdb_id, info = _details(tmdb, movie.id, country)
         except TmdbError as e:
             notes.append(f"'{title}': {e}")
             continue
@@ -227,7 +238,7 @@ def watchlist_status(items, country, tmdb_client=None, omdb_client=None):
                 notes.append(f"Scores unavailable: {e}")
                 omdb = None
         pairs.append((item, Result(recommender.Pick(movie.title, movie.year or 0, ""),
-                                   movie, providers, scores)))
+                                   movie, providers, scores, info)))
     return pairs, notes
 
 
@@ -242,11 +253,12 @@ def lookup(title, country, tmdb_client=None, omdb_client=None, media="movie"):
     movie = tmdb.find_movie(title, exact=False)
     if movie is None:
         raise PipelineError(f"Could not find '{title}' on TMDB.")
-    providers, imdb_id = tmdb.details(movie.id, country)
+    providers, imdb_id, info = _details(tmdb, movie.id, country)
     notes, scores = [], None
     if omdb is not None:
         try:
             scores = omdb.get_scores(imdb_id) if imdb_id else Scores()
         except OmdbError as e:
             notes.append(f"Scores unavailable: {e}")
-    return Result(recommender.Pick(movie.title, movie.year or 0, ""), movie, providers, scores), notes
+    return (Result(recommender.Pick(movie.title, movie.year or 0, ""), movie, providers, scores,
+                   info), notes)
