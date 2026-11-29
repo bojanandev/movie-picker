@@ -95,6 +95,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("where", help="show where your data is stored (SQLite database)")
 
+    sy = sub.add_parser("sync", help="two-way sync with the claude.ai artifact (driven by the "
+                                     "/sync-artifact skill; see sync.py)")
+    sy.add_argument("action", choices=["pull", "assets", "push"],
+                    help="pull: apply newer artifact changes here and fetch watchlist details; "
+                         "assets: record uploaded poster ids from DIR/assets.json; "
+                         "push: write DIR/batch.json with the changes for the artifact")
+    sy.add_argument("dir", help="working folder of this sync run")
+    sy.add_argument("--no-details", action="store_true",
+                    help="with pull: skip TMDB/OMDb lookups and poster downloads")
+
     sub.add_parser("models", help="list Gemini models your key can use (for MOVIE_PICK_GEMINI_MODEL)")
 
     w = sub.add_parser("web", help="start the local web interface")
@@ -236,6 +246,38 @@ def _import(args) -> int:
     return 0
 
 
+def _sync(args) -> int:
+    import json
+    from pathlib import Path
+
+    from . import sync
+
+    folder = Path(args.dir)
+    folder.mkdir(parents=True, exist_ok=True)
+    if args.action == "pull":
+        result = sync.pull(folder, details=not args.no_details)
+        (folder / "notes.json").write_text(json.dumps(result["notes"]), encoding="utf-8")
+        print(f"Applied {result['counts']['pulled']} change(s) from the artifact.")
+        print(f"Posters to upload: {len(result['uploads'])} (listed in uploads.json)")
+        for note in result["notes"]:
+            print(f"Note: {note}")
+    elif args.action == "assets":
+        path = folder / "assets.json"
+        if not path.exists():
+            print(f"Error: {path} not found", file=sys.stderr)
+            return 2
+        print(f"Recorded {sync.record_assets(json.loads(path.read_text(encoding='utf-8')))} "
+              "poster asset(s).")
+    else:
+        notes_file = folder / "notes.json"
+        notes = json.loads(notes_file.read_text(encoding="utf-8")) if notes_file.exists() else []
+        result = sync.push(folder, notes)
+        for doc, n in result["counts"].items():
+            print(f"{doc}: {n} change(s)")
+        print(f"{len(result['writes'])} write(s) in {folder / 'batch.json'}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     config.load_env()
     args = build_parser().parse_args(argv)
@@ -292,6 +334,8 @@ def main(argv: list[str] | None = None) -> int:
             _print_results([result], notes, store.get_services())
         elif args.cmd == "watchlist":
             return _watchlist(args)
+        elif args.cmd == "sync":
+            return _sync(args)
         elif args.cmd == "where":
             info = store.migration_info()
             print(f"Database: {info['db']}")

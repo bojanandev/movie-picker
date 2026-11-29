@@ -119,9 +119,9 @@ def test_older_database_is_upgraded_with_backup():
     assert old.execute("SELECT count(*) FROM ratings").fetchone()[0] == 2
     old.close()
     conn = sqlite3.connect(path)
-    assert conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()[0] == "2"
+    assert conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()[0] == "3"
     with pytest.raises(sqlite3.IntegrityError):  # the database itself rejects 3.3
-        conn.execute("INSERT INTO ratings VALUES ('movie', 'X', 3.3)")
+        conn.execute("INSERT INTO ratings (media, title, rating) VALUES ('movie', 'X', 3.3)")
     conn.close()
 
 

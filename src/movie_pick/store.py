@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS ratings (
     media  TEXT NOT NULL CHECK (media IN ('movie', 'tv')),
     title  TEXT NOT NULL,
     rating REAL NOT NULL CHECK (rating BETWEEN 0.5 AND 5 AND rating * 2 = CAST(rating * 2 AS INTEGER)),
+    updated_at INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (media, title)
 );
 CREATE TABLE IF NOT EXISTS watchlist (
@@ -43,11 +44,13 @@ CREATE TABLE IF NOT EXISTS watchlist (
     media   TEXT NOT NULL CHECK (media IN ('movie', 'tv')),
     title   TEXT NOT NULL,
     year    INTEGER,
-    tmdb_id INTEGER
+    tmdb_id INTEGER,
+    updated_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS services (
     id   INTEGER PRIMARY KEY AUTOINCREMENT,
-    name TEXT NOT NULL UNIQUE COLLATE NOCASE
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    updated_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS config (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS rate_skips (
@@ -55,28 +58,73 @@ CREATE TABLE IF NOT EXISTS rate_skips (
     title TEXT NOT NULL,
     PRIMARY KEY (media, title)
 );
+CREATE TABLE IF NOT EXISTS tombstones (
+    kind       TEXT NOT NULL,
+    media      TEXT NOT NULL,
+    key        TEXT NOT NULL,
+    title      TEXT NOT NULL,
+    deleted_at INTEGER NOT NULL,
+    PRIMARY KEY (kind, media, key)
+);
+CREATE TABLE IF NOT EXISTS sync_info (
+    media      TEXT NOT NULL,
+    key        TEXT NOT NULL,
+    tmdb_id    INTEGER,
+    info       TEXT NOT NULL,
+    checked_at INTEGER NOT NULL,
+    PRIMARY KEY (media, key)
+);
+CREATE TABLE IF NOT EXISTS sync_assets (file TEXT PRIMARY KEY, asset_id TEXT NOT NULL);
 """
 _schema_checked: set[str] = set()  # databases already brought up to date in this process
-SCHEMA_VERSION = "2"  # 2: ratings allow half stars (0.5-5)
+SCHEMA_VERSION = "3"  # 2: ratings allow half stars (0.5-5); 3: change times for sync
+TIMESTAMPED = ("ratings", "watchlist", "services")
+
+
+def now_ms() -> int:
+    """Change times are Unix milliseconds (the artifact page uses Date.now())."""
+    return int(datetime.now(timezone.utc).timestamp() * 1000)
 
 
 def _upgrade(path: Path, conn: sqlite3.Connection) -> None:
-    """Bring an older database up to date: new tables, and half-star ratings (version 2).
-    Before changing the ratings table a copy of the database is saved next to it."""
+    """Bring an older database up to date: new tables, half-star ratings (version 2) and
+    change times (version 3). Before changing the ratings table a copy of the database
+    is saved next to it. Rows that existed before version 3 get updated_at = 0."""
     conn.executescript(SCHEMA)
     sql = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'ratings'").fetchone()[0]
-    if "BETWEEN 1 AND 5" not in sql:
-        return
-    backup = path.with_name(path.name + ".before-half-stars")
-    if not backup.exists():
-        shutil.copy2(path, backup)
-    new_table = SCHEMA.split("CREATE TABLE IF NOT EXISTS ratings")[1].split(";")[0]
-    with conn:  # SQLite can't change a CHECK constraint, so the table is rebuilt
-        conn.execute("CREATE TABLE ratings_v2" + new_table)
-        conn.execute("INSERT INTO ratings_v2 SELECT media, title, rating FROM ratings ORDER BY rowid")
-        conn.execute("DROP TABLE ratings")
-        conn.execute("ALTER TABLE ratings_v2 RENAME TO ratings")
+    if "BETWEEN 1 AND 5" in sql:
+        backup = path.with_name(path.name + ".before-half-stars")
+        if not backup.exists():
+            shutil.copy2(path, backup)
+        new_table = SCHEMA.split("CREATE TABLE IF NOT EXISTS ratings")[1].split(";")[0]
+        with conn:  # SQLite can't change a CHECK constraint, so the table is rebuilt
+            conn.execute("CREATE TABLE ratings_v2" + new_table)
+            conn.execute("INSERT INTO ratings_v2 (media, title, rating) "
+                         "SELECT media, title, rating FROM ratings ORDER BY rowid")
+            conn.execute("DROP TABLE ratings")
+            conn.execute("ALTER TABLE ratings_v2 RENAME TO ratings")
+    with conn:
+        for table in TIMESTAMPED:
+            columns = [r[1] for r in conn.execute(f"PRAGMA table_info({table})")]
+            if "updated_at" not in columns:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0")
         conn.execute("INSERT OR REPLACE INTO meta VALUES ('schema_version', ?)", (SCHEMA_VERSION,))
+
+
+def key_of(title: str) -> str:
+    """How titles and service names are matched: trimmed, case ignored."""
+    return title.strip().lower()
+
+
+def _alive(conn, kind: str, media: str, title: str) -> None:
+    conn.execute("DELETE FROM tombstones WHERE kind = ? AND media = ? AND key = ?",
+                 (kind, media, key_of(title)))
+
+
+def _bury(conn, kind: str, media: str, title: str, when: int | None = None) -> None:
+    """Remember a deletion, so the sync can tell 'deleted here' from 'never existed'."""
+    conn.execute("INSERT OR REPLACE INTO tombstones VALUES (?, ?, ?, ?, ?)",
+                 (kind, media, key_of(title), title.strip(), now_ms() if when is None else when))
 
 
 def check_rating(value) -> int | float:
@@ -187,7 +235,7 @@ def _create_db(path: Path) -> None:
 def _import(conn: sqlite3.Connection, data: dict) -> None:
     for media, name in (("movie", "ratings.json"), ("tv", "tv_ratings.json")):
         for title, rating in (data[name] or {}).items():
-            conn.execute("INSERT OR REPLACE INTO ratings VALUES (?, ?, ?)",
+            conn.execute("INSERT OR REPLACE INTO ratings (media, title, rating) VALUES (?, ?, ?)",
                          (media, title, check_rating(rating)))
     for item in data["watchlist.json"] or []:
         conn.execute("INSERT INTO watchlist (media, title, year, tmdb_id) VALUES (?, ?, ?, ?)",
@@ -227,9 +275,15 @@ def set_rating(title: str, rating: int | float, media: str = "movie") -> None:
         raise ValueError("title is required")
     _check_media(media)
     with _db() as conn:
-        conn.execute("INSERT INTO ratings VALUES (?, ?, ?) "
-                     "ON CONFLICT (media, title) DO UPDATE SET rating = excluded.rating",
-                     (media, title.strip(), rating))
+        _save_rating(conn, media, title.strip(), rating)
+
+
+def _save_rating(conn, media: str, title: str, rating, when: int | None = None) -> None:
+    conn.execute("INSERT INTO ratings (media, title, rating, updated_at) VALUES (?, ?, ?, ?) "
+                 "ON CONFLICT (media, title) DO UPDATE SET rating = excluded.rating, "
+                 "updated_at = excluded.updated_at",
+                 (media, title, rating, now_ms() if when is None else when))
+    _alive(conn, "rating", media, title)
 
 
 def remove_rating(title: str, media: str = "movie") -> bool:
@@ -237,6 +291,8 @@ def remove_rating(title: str, media: str = "movie") -> bool:
     with _db() as conn:
         cur = conn.execute("DELETE FROM ratings WHERE media = ? AND title = ?",
                            (media, title.strip()))
+        if cur.rowcount:
+            _bury(conn, "rating", media, title)
     return cur.rowcount > 0
 
 
@@ -261,11 +317,10 @@ def import_ratings(rows: list[tuple[str, int | float]], media: str = "movie",
             title = title.strip()
             old = existing.get(title.lower())
             if old is None:
-                conn.execute("INSERT INTO ratings VALUES (?, ?, ?)", (media, title, rating))
+                _save_rating(conn, media, title, rating)
                 counts["added"] += 1
             elif overwrite and old[1] != rating:
-                conn.execute("UPDATE ratings SET rating = ? WHERE media = ? AND title = ?",
-                             (rating, media, old[0]))
+                _save_rating(conn, media, old[0], rating)
                 counts["updated"] += 1
             else:
                 counts["kept"] += 1
@@ -306,12 +361,17 @@ def get_services() -> list[str]:
 
 def add_service(name: str) -> None:
     with _db() as conn:
-        conn.execute("INSERT OR IGNORE INTO services (name) VALUES (?)", (name.strip(),))
+        cur = conn.execute("INSERT OR IGNORE INTO services (name, updated_at) VALUES (?, ?)",
+                           (name.strip(), now_ms()))
+        if cur.rowcount:
+            _alive(conn, "service", "", name)
 
 
 def remove_service(name: str) -> bool:
     with _db() as conn:
         cur = conn.execute("DELETE FROM services WHERE name = ?", (name.strip(),))
+        if cur.rowcount:
+            _bury(conn, "service", "", name)
     return cur.rowcount > 0
 
 
@@ -363,17 +423,20 @@ def add_to_watchlist(title: str, year: int | None = None, tmdb_id: int | None = 
         existing = _find(conn, title, media)
         if existing is not None:
             if tmdb_id is not None and existing["tmdb_id"] is None:  # fill in a missing link
-                conn.execute("UPDATE watchlist SET tmdb_id = ? WHERE id = ?",
-                             (tmdb_id, existing["id"]))
+                conn.execute("UPDATE watchlist SET tmdb_id = ?, updated_at = ? WHERE id = ?",
+                             (tmdb_id, now_ms(), existing["id"]))
             return  # already there
-        conn.execute("INSERT INTO watchlist (media, title, year, tmdb_id) VALUES (?, ?, ?, ?)",
-                     (media, title, year, tmdb_id))
+        conn.execute("INSERT INTO watchlist (media, title, year, tmdb_id, updated_at) "
+                     "VALUES (?, ?, ?, ?, ?)", (media, title, year, tmdb_id, now_ms()))
+        _alive(conn, "watchlist", media, title)
 
 
 def remove_from_watchlist(title: str, media: str = "movie") -> bool:
     with _db() as conn:
         ids = [(r["id"],) for r in _rows(conn, media) if _same(r["title"], title)]
         conn.executemany("DELETE FROM watchlist WHERE id = ?", ids)
+        if ids:
+            _bury(conn, "watchlist", media, title)
     return bool(ids)
 
 
@@ -390,9 +453,8 @@ def mark_watched(title: str, rating: int | float, media: str = "movie") -> None:
             raise ValueError(f"'{title.strip()}' is not on your watchlist")
         conn.executemany("DELETE FROM watchlist WHERE id = ?",
                          [(r["id"],) for r in _rows(conn, media) if _same(r["title"], title)])
-        conn.execute("INSERT INTO ratings VALUES (?, ?, ?) "
-                     "ON CONFLICT (media, title) DO UPDATE SET rating = excluded.rating",
-                     (media, row["title"], rating))
+        _bury(conn, "watchlist", media, row["title"])
+        _save_rating(conn, media, row["title"], rating)
 
 
 # --- config (values stored as JSON text) ---
@@ -412,3 +474,5 @@ def set_country(code: str) -> None:
         raise ValueError("country must be a 2-letter code, e.g. NL")
     with _db() as conn:
         conn.execute("INSERT OR REPLACE INTO config VALUES ('country', ?)", (json.dumps(code),))
+        conn.execute("INSERT OR REPLACE INTO meta VALUES ('country_updated_at', ?)",
+                     (str(now_ms()),))

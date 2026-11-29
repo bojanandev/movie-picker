@@ -8,3 +8,6 @@ API/
 *.pyc
 .claude/settings.local.json
 data.backup*/
+
+# working folder of the artifact sync (posters, remote copies)
+.sync/

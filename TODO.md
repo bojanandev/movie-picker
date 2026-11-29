@@ -13,12 +13,10 @@
 - [x] **Work on the design** of the web UI (`templates/index.html`): layout, typography, colours and overall look and feel.
   - Done: "Cinema night" dark style (with a light theme toggle), tabs for Discover / Watchlist / Ratings / Settings, and TMDB details on every card (poster, director or creators, cast, genres, runtime, age rating for your country with US fallback, trailer, plot).
 
-- [ ] **Build a claude.ai artifact version of the app** (after the redesign).
-  - Rewrite the UI as a self-contained JS page.
-  - Use the artifact's own Claude access for suggestions, so no separate AI key is needed.
-  - Keep ratings, watchlist, services and country in the artifact's database.
-  - Optional: install it in the desktop app.
-  - Open question: can the page call TMDB/OMDb directly, and how to handle those API keys safely.
+- [x] **Build a claude.ai artifact version of the app** (after the redesign).
+  - Done: a JS page with Discover (Claude picks via the artifact's own Claude access), Watchlist (posters, streaming, scores), Ratings and Setup, data in the artifact database, and a manual two-way sync (`/sync-artifact`, newest change wins).
+  - Answer to the open question: no, the page cannot call TMDB/OMDb (its network is blocked), so no keys go near it. The local sync fetches details and uploads posters instead.
+  - Possible follow-ups: quick rate and CSV import in the artifact; install it in the desktop app; prune tombstones older than a few months.
 
 - [x] **Move data storage to SQLite** in a user data folder outside the repo (e.g. `%APPDATA%\movie-picker`), instead of JSON files in `data/`. Include a one-time migration of the existing JSON files (ratings, TV ratings, watchlist, services, config).
 
